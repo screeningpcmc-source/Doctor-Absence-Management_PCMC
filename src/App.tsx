@@ -67,6 +67,7 @@ import { GoogleConnectModal } from './components/GoogleConnectModal';
 export default function App() {
   const [currentView, setCurrentView] = useState<string>('calendar');
   const [selectedDate, setSelectedDate] = useState<string>(() => getOperationalToday());
+  const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>('all');
 
   // In-memory application state with LocalStorage persistence
   const [events, setEvents] = useState<AbsenceRecord[]>(() => {
@@ -1202,26 +1203,27 @@ export default function App() {
 
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden text-slate-800 bg-[#f4f7f6] font-sans">
-      {currentView !== 'calendar' && (
-        <Header
-          currentView={currentView}
-          onSelectView={setCurrentView}
-          authPin={authPin}
-          authName={authName}
-          onOpenPinLogin={() => setIsPinModalOpen(true)}
-          onPinLogout={handlePinLogout}
-          onOpenAddModal={() => handleOpenAdd()}
-          googleUser={googleUser}
-          onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
-          onGoogleSignIn={handleGoogleSignIn}
-          onGoogleSignOut={handleGoogleSignOut}
-          isSyncing={isSyncing}
-          onSyncWorkspace={handleSyncWorkspace}
-          spreadsheetUrl={spreadsheetUrl}
-          hasGASConfigured={Boolean(gasUrl)}
-          onShareLink={handleShareLink}
-        />
-      )}
+      <Header
+        currentView={currentView}
+        onSelectView={setCurrentView}
+        authPin={authPin}
+        authName={authName}
+        onOpenPinLogin={() => setIsPinModalOpen(true)}
+        onPinLogout={handlePinLogout}
+        onOpenAddModal={() => handleOpenAdd()}
+        googleUser={googleUser}
+        onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
+        onGoogleSignIn={handleGoogleSignIn}
+        onGoogleSignOut={handleGoogleSignOut}
+        isSyncing={isSyncing}
+        onSyncWorkspace={handleSyncWorkspace}
+        spreadsheetUrl={spreadsheetUrl}
+        hasGASConfigured={Boolean(gasUrl)}
+        onShareLink={handleShareLink}
+        departments={departments}
+        selectedDeptFilter={selectedDeptFilter}
+        onSelectDeptFilter={setSelectedDeptFilter}
+      />
 
       <main className="flex-1 flex flex-col overflow-hidden relative">
         {currentView === 'calendar' && (
@@ -1233,6 +1235,8 @@ export default function App() {
             holidays={holidays}
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
+            selectedDeptFilter={selectedDeptFilter}
+            onSelectDeptFilter={setSelectedDeptFilter}
             onOpenEventDetail={handleOpenDetail}
             onEditEvent={handleOpenEdit}
             onOpenAddModal={() => handleOpenAdd()}

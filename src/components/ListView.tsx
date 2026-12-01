@@ -230,8 +230,11 @@ export const ListView: React.FC<ListViewProps> = ({
               text: '#334155',
             };
 
-            const specLabel = evt.Specialty && evt.Specialty !== 'ทั่วไป' && evt.Specialty !== '-' ? `-${evt.Specialty}` : '';
-            const deptDisplayName = `${dpt.name}${specLabel}`;
+            const specText =
+              evt.Specialty && evt.Specialty !== 'ทั่วไป' && evt.Specialty !== '-'
+                ? evt.Specialty.trim()
+                : '';
+            const deptDisplayName = dpt.name;
 
             let dateStr = formatThaiDate(evt.DateStart);
             if (evt.DateStart !== evt.DateEnd) {
@@ -255,6 +258,7 @@ export const ListView: React.FC<ListViewProps> = ({
                 : isWalkIn && (!evt.DoctorName || evt.DoctorName === '-')
                 ? 'ระบบโควตา Walk-in (ระดับแผนก)'
                 : evt.DoctorName || '-';
+            const doctorWithSpec = specText ? `${doctorText} (${specText})` : doctorText;
 
             return (
               <div
@@ -278,10 +282,15 @@ export const ListView: React.FC<ListViewProps> = ({
 
                   <h3
                     className="font-extrabold text-slate-800 text-sm leading-tight truncate mb-2.5 cursor-pointer hover:text-teal-700"
-                    title={doctorText}
+                    title={doctorWithSpec}
                     onClick={() => onOpenEventDetail(evt)}
                   >
                     {doctorText}
+                    {specText && (
+                      <span className="ml-1.5 font-semibold text-xs text-slate-500">
+                        ({specText})
+                      </span>
+                    )}
                   </h3>
 
                   <div className="space-y-1.5 text-xs text-slate-600 mb-3 flex-1">

@@ -44,17 +44,21 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
     text: '#334155',
   };
 
-  const specLabel = event.Specialty && event.Specialty !== 'ทั่วไป' && event.Specialty !== '-' ? `-${event.Specialty}` : '';
-  const deptDisplayName = `${dpt.name}${specLabel}`;
+  const specText =
+    event.Specialty && event.Specialty !== 'ทั่วไป' && event.Specialty !== '-'
+      ? event.Specialty.trim()
+      : '';
+  const deptDisplayName = dpt.name;
 
   const isWalkIn = event.Reason === 'จำกัดเคส walk-in' || event.Reason === 'ระบบโควตา Walk-in';
   const isClinicClosed = event.Reason === 'คลินิกปิดให้บริการ';
 
-  const doctorTitle = isClinicClosed
+  const baseDoctorTitle = isClinicClosed
     ? 'คลินิกปิดให้บริการ'
     : isWalkIn && (!event.DoctorName || event.DoctorName === '-')
     ? 'ระบบโควตา Walk-in (ระดับแผนก)'
     : event.DoctorName || '-';
+  const doctorTitle = specText ? `${baseDoctorTitle} (${specText})` : baseDoctorTitle;
 
   const formatThaiDate = (dStr: string) => {
     if (!dStr) return '';
