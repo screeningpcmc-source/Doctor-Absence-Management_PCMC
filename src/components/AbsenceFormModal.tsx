@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   FileText,
@@ -53,8 +53,34 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   const [patientManagement, setPatientManagement] = useState('โอนให้แพทย์ตรวจแทน');
   const [notificationStatus, setNotificationStatus] = useState('โทรแจ้งสำเร็จทั้งหมด');
   const [note, setNote] = useState('');
+  const [formError, setFormError] = useState('');
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  const prevIsOpenRef = useRef(false);
+  const prevInitIdRef = useRef<string | null>(null);
 
   useEffect(() => {
+    if (!isOpen) {
+      prevIsOpenRef.current = false;
+      prevInitIdRef.current = null;
+      setConfirmingDelete(false);
+      setFormError('');
+      return;
+    }
+
+    const currentInitId = initialData?.ID || null;
+    const justOpened = !prevIsOpenRef.current;
+    const targetChanged = currentInitId !== prevInitIdRef.current;
+
+    if (!justOpened && !targetChanged) {
+      return;
+    }
+
+    prevIsOpenRef.current = true;
+    prevInitIdRef.current = currentInitId;
+    setConfirmingDelete(false);
+    setFormError('');
+
     if (initialData) {
       setDeptId(initialData.DepartmentId || '');
       setReason(initialData.Reason || '');
@@ -126,12 +152,13 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setFormError('');
     if (!authName) {
-      alert('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนบันทึกข้อมูล');
+      setFormError('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนบันทึกข้อมูล');
       return;
     }
     if (!deptId) {
-      alert('กรุณาเลือกแผนก');
+      setFormError('กรุณาเลือกแผนก');
       return;
     }
 
@@ -153,7 +180,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       AllDay: timeType === 'in' || timeType === 'both',
       DateStart: dateStart,
       TimeStart: timeStart,
-      DateEnd: dateEnd,
+      DateEnd: dateEnd < dateStart ? dateStart : dateEnd,
       TimeEnd: timeEnd,
       Reason: reason,
       Note: note,
@@ -163,6 +190,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       UpdatedBy: authName || 'เจ้าหน้าที่',
       WalkInQuota: isWalkIn ? (walkInQuota ? parseInt(walkInQuota, 10) : 8) : '',
       AffectedPatients: affectedPatients,
+      ReplacementDoc: replacementDoc.trim(),
       PatientManagement: patientManagement,
       NotificationStatus: notificationStatus,
       Specialty: finalSpecialty,
@@ -500,24 +528,48 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
             ></textarea>
           </div>
 
+          {formError && (
+            <div className="bg-rose-50 border border-rose-200 text-rose-700 text-xs font-bold px-3 py-2 rounded-lg">
+              {formError}
+            </div>
+          )}
+
           {/* Actions */}
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
-            {initialData && onDelete && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-100">
+            {initialData && onDelete && !confirmingDelete && (
               <button
                 type="button"
                 onClick={() => {
                   if (!authName) {
-                    alert('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนลบรายการ');
+                    setFormError('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนลบรายการ');
                     return;
                   }
-                  if (window.confirm('คุณแน่ใจหรือไม่ว่าต้องการลบรายการนี้? การกระทำนี้ไม่สามารถย้อนกลับได้')) {
-                    onDelete(initialData.ID);
-                  }
+                  setConfirmingDelete(true);
                 }}
                 className="px-3.5 py-2 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" /> ลบรายการ
               </button>
+            )}
+
+            {initialData && onDelete && confirmingDelete && (
+              <div className="flex items-center gap-2 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg">
+                <span className="text-xs font-bold text-rose-800">ยืนยันการลบและยกเลิกโควตาที่เกี่ยวข้อง?</span>
+                <button
+                  type="button"
+                  onClick={() => onDelete(initialData.ID)}
+                  className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded cursor-pointer"
+                >
+                  ยืนยันลบ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingDelete(false)}
+                  className="px-2.5 py-1 bg-white border border-slate-200 text-slate-600 text-xs font-bold rounded cursor-pointer"
+                >
+                  ไม่ลบ
+                </button>
+              </div>
             )}
 
             <div className="flex items-center gap-2 ml-auto">

@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { X, Edit3, Stethoscope, Trash2, Lock, ShieldCheck } from 'lucide-react';
 import { AbsenceRecord, Department } from '../types';
 import { normalizeTimeType } from '../utils/absence-logic';
@@ -27,6 +27,12 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   authPin,
   onRequirePin,
 }) => {
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmingDelete(false);
+  }, [isOpen, event?.ID]);
+
   if (!isOpen || !event) return null;
 
   const isLoggedIn = Boolean(authPin && authName);
@@ -78,34 +84,20 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
     if (!isLoggedIn) {
       if (onRequirePin) {
         onRequirePin(() => {
-          // Re-trigger deletion after login
-          if (
-            window.confirm(
-              `ยืนยันยกเลิกรายการนี้หรือไม่?\n\n- แผนก: ${deptDisplayName}\n- แพทย์: ${doctorTitle}\n\n(ข้อมูลการงดออกตรวจและโควตาคิวที่เกี่ยวข้องจะถูกยกเลิกพร้อมกันทั้งสองส่วน)`
-            )
-          ) {
-            if (onDelete) {
-              onDelete(event.ID);
-            }
-            onClose();
-          }
+          setConfirmingDelete(true);
         });
-      } else {
-        alert('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนยกเลิกหรือลบรายการ');
       }
       return;
     }
+    setConfirmingDelete(true);
+  };
 
-    if (
-      window.confirm(
-        `ยืนยันยกเลิกรายการนี้หรือไม่?\n\n- แผนก: ${deptDisplayName}\n- แพทย์: ${doctorTitle}\n- ผู้ทำรายการ: ${authName}\n\n(ข้อมูลการงดออกตรวจและโควตาคิวที่เกี่ยวข้องจะถูกยกเลิกพร้อมกันทั้งสองส่วน)`
-      )
-    ) {
-      if (onDelete) {
-        onDelete(event.ID);
-      }
-      onClose();
+  const handleConfirmDelete = () => {
+    if (onDelete) {
+      onDelete(event.ID);
     }
+    setConfirmingDelete(false);
+    onClose();
   };
 
   const handleEditClick = () => {
@@ -115,8 +107,6 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
           onClose();
           onEdit(event);
         });
-      } else {
-        alert('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนแก้ไขข้อมูล');
       }
       return;
     }
@@ -228,45 +218,72 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="bg-slate-50 px-5 py-3 border-t border-slate-100 flex flex-col sm:flex-row items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            {onDelete && (
+        <div className="bg-slate-50 px-5 py-3 border-t border-slate-100 flex flex-col gap-2.5">
+          {confirmingDelete && onDelete && (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="text-xs text-rose-900">
+                <span className="font-extrabold block">ยืนยันยกเลิกรายการนี้หรือไม่?</span>
+                <span className="text-[11px] text-rose-700 font-medium">
+                  ข้อมูลการงดออกตรวจ (ฝั่งขวา) และโควตาคิวแพทย์ (ฝั่งซ้าย) จะถูกยกเลิกพร้อมกันทั้ง 2 ฝั่ง
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0 justify-end">
+                <button
+                  onClick={() => setConfirmingDelete(false)}
+                  className="px-3 py-1.5 bg-white border border-slate-200 text-slate-600 rounded-lg text-xs font-bold hover:bg-slate-100 cursor-pointer"
+                >
+                  ไม่ยกเลิก
+                </button>
+                <button
+                  onClick={handleConfirmDelete}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                >
+                  ยืนยันยกเลิกทั้ง 2 ฝั่ง
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2">
+              {onDelete && !confirmingDelete && (
+                <button
+                  onClick={handleDeleteClick}
+                  className="px-3 py-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title={isLoggedIn ? 'ยกเลิกรายการนี้และโควตาที่สัมพันธ์กัน' : 'ต้องเข้าสู่ระบบ PIN ก่อนยกเลิกรายการ'}
+                >
+                  {isLoggedIn ? <Trash2 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-rose-500" />}
+                  <span>ยกเลิกรายการ</span>
+                </button>
+              )}
+
+              {!isLoggedIn ? (
+                <span className="text-[10px] text-amber-700 font-bold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-amber-500" /> โหมดดูข้อมูล
+                </span>
+              ) : (
+                <span className="text-[10px] text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded flex items-center gap-1">
+                  <ShieldCheck className="w-3 h-3 text-emerald-600" /> {authName}
+                </span>
+              )}
+            </div>
+
+            <div className="flex gap-2 ml-auto w-full sm:w-auto justify-end">
               <button
-                onClick={handleDeleteClick}
-                className="px-3 py-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
-                title={isLoggedIn ? 'ยกเลิกรายการนี้และโควตาที่สัมพันธ์กัน' : 'ต้องเข้าสู่ระบบ PIN ก่อนยกเลิกรายการ'}
+                onClick={onClose}
+                className="px-4 py-1.5 border border-slate-200 text-slate-600 rounded-lg text-xs font-semibold hover:bg-slate-100 cursor-pointer"
               >
-                {isLoggedIn ? <Trash2 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-rose-500" />}
-                <span>ยกเลิกรายการ</span>
+                ปิดหน้าต่าง
               </button>
-            )}
-
-            {!isLoggedIn ? (
-              <span className="text-[10px] text-amber-700 font-bold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded flex items-center gap-1">
-                <Lock className="w-3 h-3 text-amber-500" /> โหมดดูข้อมูล
-              </span>
-            ) : (
-              <span className="text-[10px] text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded flex items-center gap-1">
-                <ShieldCheck className="w-3 h-3 text-emerald-600" /> {authName}
-              </span>
-            )}
-          </div>
-
-          <div className="flex gap-2 ml-auto w-full sm:w-auto justify-end">
-            <button
-              onClick={onClose}
-              className="px-4 py-1.5 border border-slate-200 text-slate-600 rounded-lg text-xs font-semibold hover:bg-slate-100 cursor-pointer"
-            >
-              ปิดหน้าต่าง
-            </button>
-            <button
-              onClick={handleEditClick}
-              className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
-              title={isLoggedIn ? 'แก้ไขข้อมูลรายการนี้' : 'ต้องเข้าสู่ระบบ PIN ก่อนแก้ไขข้อมูล'}
-            >
-              {isLoggedIn ? <Edit3 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-teal-200" />}
-              <span>แก้ไขข้อมูล</span>
-            </button>
+              <button
+                onClick={handleEditClick}
+                className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
+                title={isLoggedIn ? 'แก้ไขข้อมูลรายการนี้' : 'ต้องเข้าสู่ระบบ PIN ก่อนแก้ไขข้อมูล'}
+              >
+                {isLoggedIn ? <Edit3 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-teal-200" />}
+                <span>แก้ไขข้อมูล</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

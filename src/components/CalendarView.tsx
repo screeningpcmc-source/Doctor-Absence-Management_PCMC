@@ -15,7 +15,7 @@ import {
   ClipboardList,
 } from 'lucide-react';
 import { AbsenceRecord, Department, QueueRecord, HolidayItem } from '../types';
-import { normalizeTimeType, normalizeDoctorName } from '../utils/absence-logic';
+import { normalizeTimeType, normalizeDoctorName, getOperationalToday } from '../utils/absence-logic';
 
 interface CalendarViewProps {
   events: AbsenceRecord[];
@@ -64,11 +64,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setCurrentMonthDate(new Date(year, month + 1, 1));
   };
 
+  const operationalToday = getOperationalToday();
+
   const handleTodayClick = () => {
-    const now = new Date();
-    setCurrentMonthDate(new Date(now.getFullYear(), now.getMonth(), 1));
-    const pad = (n: number) => String(n).padStart(2, '0');
-    onSelectDate(`${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`);
+    const todayStr = getOperationalToday();
+    const [ty, tm] = todayStr.split('-').map(Number);
+    setCurrentMonthDate(new Date(ty, tm - 1, 1));
+    onSelectDate(todayStr);
   };
 
   // Day navigation for Mobile/Tablet
@@ -260,8 +262,22 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
     }
 
-    return Array.from(map.values());
-  }, [queues, selectedDate, selectedDeptFilter, events]);
+    return Array.from(map.values()).sort((a, b) => {
+      const orderA = deptMap.get(a.DepartmentId)?.order ?? 999;
+      const orderB = deptMap.get(b.DepartmentId)?.order ?? 999;
+      if (orderA !== orderB) return orderA - orderB;
+
+      const deptCmp = a.DepartmentId.localeCompare(b.DepartmentId, 'th');
+      if (deptCmp !== 0) return deptCmp;
+
+      const docA = normalizeDoctorName(a.DoctorName);
+      const docB = normalizeDoctorName(b.DoctorName);
+      const docCmp = docA.localeCompare(docB, 'th');
+      if (docCmp !== 0) return docCmp;
+
+      return a.KeyDateDeptDoc.localeCompare(b.KeyDateDeptDoc, 'th');
+    });
+  }, [queues, selectedDate, selectedDeptFilter, events, deptMap]);
 
   // Fallback departments to show in queue bar
   const defaultTrackedDeptIds = ['internal', 'surgery', 'pediatric', 'obs', 'ortho', 'cardio'];
@@ -751,7 +767,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   const dayEvents = eventsByDate.get(cell.dateStr) || [];
                   const holiday = holidaysByDate.get(cell.dateStr);
                   const isSelected = cell.dateStr === selectedDate;
-                  const isToday = cell.dateStr === new Date().toISOString().split('T')[0];
+                  const isToday = cell.dateStr === operationalToday;
 
                   return (
                     <div
@@ -1057,7 +1073,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 const dayEvents = eventsByDate.get(cell.dateStr) || [];
                 const holiday = holidaysByDate.get(cell.dateStr);
                 const isSelected = cell.dateStr === selectedDate;
-                const isToday = cell.dateStr === new Date().toISOString().split('T')[0];
+                const isToday = cell.dateStr === operationalToday;
 
                 return (
                   <div

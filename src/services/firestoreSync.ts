@@ -6,12 +6,16 @@ import {
   deleteDoc,
   onSnapshot,
   getDocs,
+  getDoc,
+  query,
+  where,
   writeBatch,
   Unsubscribe,
 } from 'firebase/firestore';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { AbsenceRecord, QueueRecord, WalkInCountRecord } from '../types';
+import { normalizeDoctorName } from '../utils/absence-logic';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
@@ -78,7 +82,7 @@ export const checkFirestoreStatus = async (): Promise<{
  * Fires immediately with existing records, then whenever any machine saves/updates/deletes.
  */
 export const subscribeToAbsences = (
-  onUpdate: (records: AbsenceRecord[]) => void,
+  onUpdate: (records: AbsenceRecord[], meta?: { fromCache: boolean; isInitial: boolean }) => void,
   onError?: (err: Error) => void
 ): Unsubscribe => {
   let isInitial = true;
@@ -117,9 +121,9 @@ export const subscribeToAbsences = (
           });
         });
 
-        // If not initial, or if there are records in Firestore, pass them through
-        if (records.length > 0 || !isInitial) {
-          onUpdate(records);
+        // Always deliver server snapshots (including empty []) and subsequent snapshots so deletions propagate cleanly
+        if (records.length > 0 || !snapshot.metadata.fromCache || !isInitial) {
+          onUpdate(records, { fromCache: snapshot.metadata.fromCache, isInitial });
         }
         isInitial = false;
       },
@@ -166,7 +170,7 @@ export const subscribeToQueues = (
           });
         });
 
-        if (queues.length > 0 || !isInitial) {
+        if (queues.length > 0 || !snapshot.metadata.fromCache || !isInitial) {
           onUpdate(queues);
         }
         isInitial = false;
@@ -209,7 +213,7 @@ export const subscribeToWalkIns = (
           });
         });
 
-        if (counts.length > 0 || !isInitial) {
+        if (counts.length > 0 || !snapshot.metadata.fromCache || !isInitial) {
           onUpdate(counts);
         }
         isInitial = false;
@@ -302,12 +306,80 @@ export const saveQueueToFirestore = async (queue: QueueRecord): Promise<void> =>
 export const deleteQueueFromFirestore = async (keyDateDeptDoc: string): Promise<void> => {
   try {
     const safeKey = toSafeDocId(keyDateDeptDoc);
-    const docRef = doc(db, COLLECTION_QUEUES, safeKey);
-    await deleteDoc(docRef);
+    await deleteDoc(doc(db, COLLECTION_QUEUES, safeKey));
+    if (safeKey !== keyDateDeptDoc) {
+      await deleteDoc(doc(db, COLLECTION_QUEUES, keyDateDeptDoc)).catch(() => {});
+    }
     broadcastHospitalEvent('QUEUE_DELETED', { keyDateDeptDoc });
   } catch (err: any) {
     console.warn('Could not delete queue from Firestore:', err.message);
   }
+};
+
+/**
+ * Query and delete all matching Walk-in Quota documents across a date range for a department/doctor
+ */
+export const deleteMatchingQueuesFromFirestore = async (
+  dates: string[],
+  departmentId: string,
+  doctorName: string,
+  extraKeys: string[] = []
+): Promise<void> => {
+  if (!dates.length || !departmentId) return;
+  const normTargetDoc = normalizeDoctorName(doctorName);
+  const targetDateSet = new Set(dates);
+
+  const deleteTasks: Promise<void>[] = [];
+  const seenDocIds = new Set<string>();
+
+  const enqueueDocIdDelete = (rawId: string) => {
+    if (!rawId) return;
+    for (const candidate of [toSafeDocId(rawId), rawId]) {
+      if (!seenDocIds.has(candidate)) {
+        seenDocIds.add(candidate);
+        deleteTasks.push(deleteDoc(doc(db, COLLECTION_QUEUES, candidate)).catch(() => {}));
+      }
+    }
+  };
+
+  for (const k of extraKeys) {
+    enqueueDocIdDelete(k);
+  }
+
+  for (const d of dates) {
+    enqueueDocIdDelete(`${d}_${departmentId}_${doctorName || '-'}`);
+    enqueueDocIdDelete(`${d}_${departmentId}_${normTargetDoc}`);
+  }
+
+  try {
+    const qRef = query(
+      collection(db, COLLECTION_QUEUES),
+      where('departmentId', '==', departmentId)
+    );
+    const snap = await getDocs(qRef);
+    snap.forEach((docSnap) => {
+      const data = docSnap.data();
+      const docDate = String(data.date || '');
+      const docNormName = normalizeDoctorName(String(data.doctorName || ''));
+      if (targetDateSet.has(docDate) && docNormName === normTargetDoc) {
+        if (!seenDocIds.has(docSnap.id)) {
+          seenDocIds.add(docSnap.id);
+          deleteTasks.push(deleteDoc(docSnap.ref).catch(() => {}));
+        }
+      }
+    });
+  } catch (err: any) {
+    console.warn('Could not query matching queues for deletion:', err.message);
+  }
+
+  await Promise.all(deleteTasks);
+  broadcastHospitalEvent('QUEUE_DELETED', {
+    dates,
+    departmentId,
+    doctorName,
+    keys: Array.from(seenDocIds),
+    keyDateDeptDoc: `${dates[0]}_${departmentId}_${normTargetDoc}`,
+  });
 };
 
 /**
@@ -377,7 +449,7 @@ export const pushBatchToFirestore = async (
 
     for (const q of queues) {
       const key = q.KeyDateDeptDoc || `${q.Date}_${q.DepartmentId}_${q.DoctorName}`;
-      const ref = doc(db, COLLECTION_QUEUES, key);
+      const ref = doc(db, COLLECTION_QUEUES, toSafeDocId(key));
       batch.set(ref, {
         keyDateDeptDoc: key,
         date: String(q.Date || ''),
@@ -413,5 +485,29 @@ export const pushBatchToFirestore = async (
   } catch (err: any) {
     console.warn('Batch push to Firestore failed:', err.message);
     return { success: false, count: 0 };
+  }
+};
+
+/**
+ * Seed Firestore strictly once when the database is completely brand new.
+ * Never overwrites or resurrects records once initialized.
+ */
+export const seedFirestoreIfEmptyOnce = async (
+  events: AbsenceRecord[],
+  queues: QueueRecord[],
+  walkInCounts: WalkInCountRecord[]
+): Promise<void> => {
+  try {
+    const metaRef = doc(db, 'app_meta', 'seeded');
+    const metaSnap = await getDoc(metaRef);
+    if (metaSnap.exists()) return;
+
+    const absSnap = await getDocs(collection(db, COLLECTION_ABSENCES));
+    if (absSnap.empty && events.length > 0) {
+      await pushBatchToFirestore(events, queues, walkInCounts);
+    }
+    await setDoc(metaRef, { seededAt: new Date().toISOString() });
+  } catch (err: any) {
+    console.warn('One-time Firestore seed note:', err.message);
   }
 };

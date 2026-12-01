@@ -13,7 +13,6 @@ import {
   syncAllToGAS,
   saveAbsenceToGAS,
   deleteAbsenceFromGAS,
-  fetchAllFromGAS,
   getShareableLink,
   saveQueueToGAS,
   saveWalkInToGAS,
@@ -26,8 +25,9 @@ import {
   deleteAbsenceFromFirestore,
   saveQueueToFirestore,
   deleteQueueFromFirestore,
+  deleteMatchingQueuesFromFirestore,
   saveWalkInToFirestore,
-  pushBatchToFirestore,
+  seedFirestoreIfEmptyOnce,
   subscribeToBroadcast,
 } from './services/firestoreSync';
 import {
@@ -145,6 +145,13 @@ export default function App() {
   authPinRef.current = authPin;
   const authNameRef = useRef(authName);
   authNameRef.current = authName;
+  const eventsRef = useRef(events);
+  eventsRef.current = events;
+  const queuesRef = useRef(queues);
+  queuesRef.current = queues;
+  const walkInCountsRef = useRef(walkInCounts);
+  walkInCountsRef.current = walkInCounts;
+  const lastOperationalTodayRef = useRef(getOperationalToday());
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(() => {
@@ -202,24 +209,43 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // Operational Date Watcher: updates today's date smoothly at midnight Bangkok time
+  // Operational Date Rollover Watcher (only on tab visibility change & genuine day rollover; never overrides a user-selected date)
   useEffect(() => {
-    const interval = setInterval(() => {
-      const today = getOperationalToday();
-      setSelectedDate((prev) => (prev === today ? prev : today));
-    }, 60000);
-    return () => clearInterval(interval);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        const newToday = getOperationalToday();
+        const prevToday = lastOperationalTodayRef.current;
+        if (newToday !== prevToday) {
+          lastOperationalTodayRef.current = newToday;
+          setSelectedDate((prev) => (prev === prevToday ? newToday : prev));
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, []);
 
-  // Cross-Device Sync 1: Real-time Firestore Cloud Synchronization
+  // Real-time Cross-Device & Cross-Tab Synchronization (Zero scheduled polling)
   useEffect(() => {
-    let isInitialized = false;
+    let hasAttemptedInitialSeed = false;
 
-    // Listen to real-time changes across all hospital machines
-    const unsubAbsences = subscribeToAbsences((records) => {
+    // Listen to real-time changes across all hospital machines simultaneously
+    const unsubAbsences = subscribeToAbsences((records, meta) => {
       if (records) {
+        if (!hasAttemptedInitialSeed && meta && !meta.fromCache) {
+          hasAttemptedInitialSeed = true;
+          if (records.length === 0 && eventsRef.current.length > 0) {
+            seedFirestoreIfEmptyOnce(
+              eventsRef.current,
+              queuesRef.current,
+              walkInCountsRef.current
+            ).catch(() => {});
+          }
+        }
+        try {
+          localStorage.setItem('app_absence_events', JSON.stringify(records));
+        } catch {}
         setEvents(records);
-        isInitialized = true;
       }
     });
 
@@ -265,6 +291,9 @@ export default function App() {
 
     const unsubWalkIns = subscribeToWalkIns((wList) => {
       if (wList) {
+        try {
+          localStorage.setItem('app_walkin_counts', JSON.stringify(wList));
+        } catch {}
         setWalkInCounts(wList);
       }
     });
@@ -274,143 +303,87 @@ export default function App() {
       if (type === 'ABSENCE_SAVED' && data) {
         setEvents((prev) => {
           const idx = prev.findIndex((e) => e.ID === data.ID);
-          return idx !== -1 ? prev.map((e) => (e.ID === data.ID ? data : e)) : [data, ...prev];
+          const next = idx !== -1 ? prev.map((e) => (e.ID === data.ID ? data : e)) : [data, ...prev];
+          try {
+            localStorage.setItem('app_absence_events', JSON.stringify(next));
+          } catch {}
+          return next;
         });
       } else if (type === 'ABSENCE_DELETED' && data) {
-        setEvents((prev) => prev.filter((e) => e.ID !== data.id));
+        setEvents((prev) => {
+          const next = prev.filter((e) => e.ID !== data.id);
+          try {
+            localStorage.setItem('app_absence_events', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
       } else if (type === 'QUEUE_SAVED' && data) {
         setQueues((prev) => {
           const key = data.KeyDateDeptDoc || `${data.Date}_${data.DepartmentId}_${data.DoctorName}`;
           const normDoc = normalizeDoctorName(data.DoctorName);
-          const filtered = prev.filter(
+          const matchIdx = prev.findIndex(
             (q) =>
-              q.KeyDateDeptDoc !== key &&
-              !(
-                q.Date === data.Date &&
+              q.KeyDateDeptDoc === key ||
+              (q.Date === data.Date &&
                 q.DepartmentId === data.DepartmentId &&
-                normalizeDoctorName(q.DoctorName) === normDoc
-              )
+                normalizeDoctorName(q.DoctorName) === normDoc)
           );
-          return [...filtered, data];
+          let next: QueueRecord[];
+          if (matchIdx !== -1) {
+            next = prev.map((q, i) => (i === matchIdx ? data : q));
+          } else {
+            next = [...prev, data];
+          }
+          try {
+            localStorage.setItem('app_queues', JSON.stringify(next));
+          } catch {}
+          return next;
         });
       } else if (type === 'QUEUE_DELETED' && data) {
-        setQueues((prev) =>
-          prev.filter(
-            (q) =>
-              q.KeyDateDeptDoc !== data.keyDateDeptDoc &&
-              !q.KeyDateDeptDoc.includes(data.keyDateDeptDoc)
-          )
-        );
+        setQueues((prev) => {
+          const datesSet = Array.isArray(data.dates) ? new Set<string>(data.dates) : null;
+          const normTargetDoc = data.doctorName ? normalizeDoctorName(data.doctorName) : null;
+          const keysSet = Array.isArray(data.keys) ? new Set<string>(data.keys) : null;
+          const next = prev.filter((q) => {
+            if (data.keyDateDeptDoc && q.KeyDateDeptDoc === data.keyDateDeptDoc) return false;
+            if (keysSet && keysSet.has(q.KeyDateDeptDoc)) return false;
+            if (
+              datesSet &&
+              data.departmentId &&
+              normTargetDoc &&
+              datesSet.has(q.Date) &&
+              q.DepartmentId === data.departmentId &&
+              normalizeDoctorName(q.DoctorName) === normTargetDoc
+            ) {
+              return false;
+            }
+            return true;
+          });
+          try {
+            localStorage.setItem('app_queues', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
       } else if (type === 'WALKIN_SAVED' && data) {
         setWalkInCounts((prev) => {
           const key = data.KeyDateDept || `${data.Date}_${data.DepartmentId}`;
           const idx = prev.findIndex((w) => w.KeyDateDept === key);
-          return idx !== -1 ? prev.map((w) => (w.KeyDateDept === key ? data : w)) : [...prev, data];
+          const next = idx !== -1 ? prev.map((w) => (w.KeyDateDept === key ? data : w)) : [...prev, data];
+          try {
+            localStorage.setItem('app_walkin_counts', JSON.stringify(next));
+          } catch {}
+          return next;
         });
       }
     });
 
-    // If Firestore database is brand new and empty, seed current local records to cloud
-    const seedTimer = setTimeout(() => {
-      if (!isInitialized && events.length > 0) {
-        pushBatchToFirestore(events, queues, walkInCounts).catch(() => {});
-      }
-    }, 2500);
-
     return () => {
-      clearTimeout(seedTimer);
       unsubAbsences();
       unsubQueues();
       unsubWalkIns();
       unsubBroadcast();
     };
   }, []);
-
-  // Cross-Device Sync 2: Google Apps Script Web App background polling & auto-fetch
-  useEffect(() => {
-    if (!gasUrl) return;
-    let isMounted = true;
-
-    const pullFromGAS = async (quiet = true) => {
-      try {
-        const res = await fetchAllFromGAS(gasUrl);
-        if (isMounted && res.success) {
-          if (res.events && res.events.length > 0) {
-            setEvents(res.events);
-          }
-          if (res.queues && res.queues.length > 0) {
-            setQueues((prevLocalQueues) => {
-              const mergedMap = new Map<string, QueueRecord>();
-              for (const rq of res.queues!) {
-                const normKey = `${rq.Date}_${rq.DepartmentId}_${normalizeDoctorName(rq.DoctorName)}`;
-                mergedMap.set(normKey, rq);
-              }
-              for (const lq of prevLocalQueues) {
-                const normKey = `${lq.Date}_${lq.DepartmentId}_${normalizeDoctorName(lq.DoctorName)}`;
-                const rq = mergedMap.get(normKey);
-                if (!rq) {
-                  mergedMap.set(normKey, lq);
-                } else if (lq.CurrentQuota < rq.CurrentQuota && lq.MaxQuota === rq.MaxQuota) {
-                  // Local has patients counted/deducted! Preserve local and push back to GAS
-                  mergedMap.set(normKey, lq);
-                  if (gasUrl) {
-                    saveQueueToGAS(gasUrl, lq).catch(() => {});
-                  }
-                }
-              }
-              const merged = Array.from(mergedMap.values());
-              try {
-                localStorage.setItem('app_queues', JSON.stringify(merged));
-              } catch {}
-              return merged;
-            });
-          }
-          if (res.walkInCounts && res.walkInCounts.length > 0) {
-            setWalkInCounts((prevLocalCounts) => {
-              const mergedMap = new Map<string, WalkInCountRecord>();
-              for (const rw of res.walkInCounts!) {
-                mergedMap.set(rw.KeyDateDept, rw);
-              }
-              for (const lw of prevLocalCounts) {
-                const rw = mergedMap.get(lw.KeyDateDept);
-                if (!rw) {
-                  mergedMap.set(lw.KeyDateDept, lw);
-                } else if (lw.Count > rw.Count) {
-                  mergedMap.set(lw.KeyDateDept, lw);
-                  if (gasUrl) {
-                    saveWalkInToGAS(gasUrl, lw).catch(() => {});
-                  }
-                }
-              }
-              const merged = Array.from(mergedMap.values());
-              try {
-                localStorage.setItem('app_walkin_counts', JSON.stringify(merged));
-              } catch {}
-              return merged;
-            });
-          }
-          if (!quiet) {
-            showToast('อัปเดตข้อมูลล่าสุดจาก Google Sheets สำเร็จเรียบร้อย', 'success');
-          }
-        }
-      } catch (err: any) {
-        console.warn('Background GAS sync note:', err.message);
-      }
-    };
-
-    // Immediate pull when opening app on another machine
-    pullFromGAS(true);
-
-    // Auto-refresh every 30 seconds so all computers and stations stay updated
-    const pollInterval = setInterval(() => {
-      pullFromGAS(true);
-    }, 30000);
-
-    return () => {
-      isMounted = false;
-      clearInterval(pollInterval);
-    };
-  }, [gasUrl]);
 
   // Action authorization helper
   const requirePin = useCallback((action: () => void) => {
@@ -566,7 +539,6 @@ export default function App() {
   );
 
   // Queue Operations with 0ms Optimistic UI updates
-  // Queue Operations with 0ms Optimistic UI updates
   const handleDeductQueue = useCallback((date: string, deptId: string, doctorName: string) => {
     const activePin = authPinRef.current;
     const activeName = authNameRef.current;
@@ -586,7 +558,7 @@ export default function App() {
 
       if (idx === -1) {
         // Find corresponding event to initialize queue record
-        const matchingEvt = events.find((e) => {
+        const matchingEvt = eventsRef.current.find((e) => {
           const inRange = e.DateStart <= date && (e.DateEnd || e.DateStart) >= date;
           return inRange && e.DepartmentId === deptId && normalizeDoctorName(e.DoctorName) === normDoc;
         });
@@ -611,7 +583,7 @@ export default function App() {
 
       const result = deductQueueQuota(target.CurrentQuota, target.MaxQuota);
       if (!result.success) {
-        alert(result.error);
+        showToast(result.error || 'คิวเต็มแล้ว ไม่สามารถตัดหักสิทธิ์เพิ่มเติมได้', 'error');
         return prev;
       }
 
@@ -631,7 +603,7 @@ export default function App() {
       }
       return next;
     });
-  }, [requirePin, events, gasUrl]);
+  }, [requirePin, gasUrl, showToast]);
 
   const handleRestoreQueue = useCallback((date: string, deptId: string, doctorName: string) => {
     const activePin = authPinRef.current;
@@ -651,7 +623,7 @@ export default function App() {
       const next = [...prev];
 
       if (idx === -1) {
-        const matchingEvt = events.find((e) => {
+        const matchingEvt = eventsRef.current.find((e) => {
           const inRange = e.DateStart <= date && (e.DateEnd || e.DateStart) >= date;
           return inRange && e.DepartmentId === deptId && normalizeDoctorName(e.DoctorName) === normDoc;
         });
@@ -676,7 +648,7 @@ export default function App() {
 
       const result = restoreQueueQuota(target.CurrentQuota, target.MaxQuota);
       if (!result.success) {
-        alert(result.error);
+        showToast(result.error || 'ไม่สามารถคืนคิวได้เนื่องจากคิวเต็มตามจำนวนสูงสุดแล้ว', 'error');
         return prev;
       }
 
@@ -696,12 +668,14 @@ export default function App() {
       }
       return next;
     });
-  }, [requirePin, events, gasUrl]);
+  }, [requirePin, gasUrl, showToast]);
 
   const handleAdjustAdminQueue = useCallback(
     (date: string, deptId: string, doctorName: string, action: 'increment' | 'reset') => {
-      if (authPin !== '4217') {
-        alert('เฉพาะหัวหน้าหน่วย (PIN แอดมิน 4217) เท่านั้นที่มีสิทธิ์ทำรายการนี้');
+      const activePin = authPinRef.current;
+      const activeName = authNameRef.current;
+      if (activePin !== '4217') {
+        showToast('เฉพาะหัวหน้าหน่วย (PIN แอดมิน 4217) เท่านั้นที่มีสิทธิ์ทำรายการนี้', 'error');
         return;
       }
 
@@ -714,14 +688,14 @@ export default function App() {
         const target = prev[idx];
         const res = adjustAdminQueue(target.CurrentQuota, target.MaxQuota, action);
         if (!res.success) {
-          alert(res.error);
+          showToast(res.error || 'ไม่สามารถปรับปรุงคิวได้', 'error');
           return prev;
         }
         const next = [...prev];
         const updatedQueue = {
           ...target,
           CurrentQuota: res.newQuota,
-          LastUpdatedBy: authName || 'แอดมิน',
+          LastUpdatedBy: activeName || 'แอดมิน',
         };
         next[idx] = updatedQueue;
         try {
@@ -734,7 +708,7 @@ export default function App() {
         return next;
       });
     },
-    [authPin, authName, gasUrl]
+    [gasUrl, showToast]
   );
 
   // Walk-in Count Update with 0ms Latency
@@ -811,25 +785,44 @@ export default function App() {
     [selectedDate, authName, gasUrl]
   );
 
+  const getDateRangeList = (dateStart: string, dateEnd?: string): string[] => {
+    const start = dateStart;
+    const end = dateEnd && dateEnd >= dateStart ? dateEnd : dateStart;
+    const dates: string[] = [];
+    const [sy, sm, sd] = start.split('-').map(Number);
+    const [ey, em, ed] = end.split('-').map(Number);
+    const cur = new Date(Date.UTC(sy, sm - 1, sd));
+    const stop = new Date(Date.UTC(ey, em - 1, ed));
+    while (cur <= stop) {
+      const y = cur.getUTCFullYear();
+      const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(cur.getUTCDate()).padStart(2, '0');
+      dates.push(`${y}-${m}-${d}`);
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+    return dates;
+  };
+
   // Save Absence Event (Create or Update with synchronized Walk-in Quota)
   const handleSaveEvent = async (record: AbsenceRecord) => {
-    if (!authPin || !authName) {
+    const activePin = authPinRef.current;
+    const activeName = authNameRef.current;
+    if (!activePin || !activeName) {
       requirePin(() => handleSaveEvent(record));
       return;
     }
 
     // 1. Identify prior record if this was an edit
-    const prevRecord = editingEvent || events.find((e) => e.ID === record.ID);
+    const prevRecord = editingEvent || eventsRef.current.find((e) => e.ID === record.ID);
 
-    // 2. Save/update events state
+    // 2. Save/update events state & persist immediately
     setEvents((prev) => {
       const idx = prev.findIndex((e) => e.ID === record.ID);
-      if (idx !== -1) {
-        const next = [...prev];
-        next[idx] = record;
-        return next;
-      }
-      return [record, ...prev];
+      const next = idx !== -1 ? prev.map((e, i) => (i === idx ? record : e)) : [record, ...prev];
+      try {
+        localStorage.setItem('app_absence_events', JSON.stringify(next));
+      } catch {}
+      return next;
     });
 
     // 3. Walk-in quota synchronization and duplicate prevention
@@ -840,26 +833,51 @@ export default function App() {
     );
     const quotaNum = Number(record.WalkInQuota) > 0 ? Number(record.WalkInQuota) : 8;
     const normNewDoc = normalizeDoctorName(record.DoctorName);
-
-    // Compute all dates spanning DateStart to DateEnd
-    const targetDates: string[] = [];
-    const [sy, sm, sd] = record.DateStart.split('-').map(Number);
-    const [ey, em, ed] = (record.DateEnd || record.DateStart).split('-').map(Number);
-    const cur = new Date(Date.UTC(sy, sm - 1, sd));
-    const stop = new Date(Date.UTC(ey, em - 1, ed));
-    while (cur <= stop) {
-      const y = cur.getUTCFullYear();
-      const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
-      const d = String(cur.getUTCDate()).padStart(2, '0');
-      targetDates.push(`${y}-${m}-${d}`);
-      cur.setUTCDate(cur.getUTCDate() + 1);
-    }
-
+    const targetDates = getDateRangeList(record.DateStart, record.DateEnd);
+    const prevDates = prevRecord ? getDateRangeList(prevRecord.DateStart, prevRecord.DateEnd) : [];
     const oldNormDoc = prevRecord ? normalizeDoctorName(prevRecord.DoctorName) : null;
 
     if (hasWalkInQuota) {
+      // Clean up any stale dates/dept/doc from previous version of this edited record
+      if (prevRecord && oldNormDoc) {
+        const isIdentityChanged =
+          prevRecord.DepartmentId !== record.DepartmentId || oldNormDoc !== normNewDoc;
+        const staleOldDates = isIdentityChanged
+          ? prevDates
+          : prevDates.filter((d) => !targetDates.includes(d));
+
+        if (staleOldDates.length > 0) {
+          deleteMatchingQueuesFromFirestore(
+            staleOldDates,
+            prevRecord.DepartmentId,
+            prevRecord.DoctorName
+          ).catch(() => {});
+        }
+      }
+
       setQueues((prev) => {
         let currentQueues = [...prev];
+
+        // Remove stale dates/identity queues from local state
+        if (prevRecord && oldNormDoc) {
+          const isIdentityChanged =
+            prevRecord.DepartmentId !== record.DepartmentId || oldNormDoc !== normNewDoc;
+          const staleOldDates = isIdentityChanged
+            ? prevDates
+            : prevDates.filter((d) => !targetDates.includes(d));
+
+          if (staleOldDates.length > 0) {
+            const staleSet = new Set(staleOldDates);
+            currentQueues = currentQueues.filter(
+              (q) =>
+                !(
+                  staleSet.has(q.Date) &&
+                  q.DepartmentId === prevRecord.DepartmentId &&
+                  normalizeDoctorName(q.DoctorName) === oldNormDoc
+                )
+            );
+          }
+        }
 
         for (const dateStr of targetDates) {
           const newKey = `${dateStr}_${record.DepartmentId}_${normNewDoc}`;
@@ -878,24 +896,8 @@ export default function App() {
             }
           }
 
-          // Filter out matching prior queue
-          currentQueues = currentQueues.filter((q) => {
-            if (oldKey && oldKey !== newKey) {
-              if (q.KeyDateDeptDoc === oldKey || q.KeyDateDeptDoc === oldRawKey) return false;
-            }
-            if (q.KeyDateDeptDoc === newKey) return false;
-            if (
-              q.Date === dateStr &&
-              q.DepartmentId === record.DepartmentId &&
-              normalizeDoctorName(q.DoctorName) === normNewDoc
-            ) {
-              return false;
-            }
-            return true;
-          });
-
-          // Check existing queue to preserve deduction
-          const existingQueue = prev.find(
+          // Check existing queue to preserve deduction & in-place position
+          const existingIdx = currentQueues.findIndex(
             (q) =>
               q.KeyDateDeptDoc === newKey ||
               (q.Date === dateStr &&
@@ -903,6 +905,7 @@ export default function App() {
                 normalizeDoctorName(q.DoctorName) === normNewDoc) ||
               (oldKey && (q.KeyDateDeptDoc === oldKey || q.KeyDateDeptDoc === oldRawKey))
           );
+          const existingQueue = existingIdx !== -1 ? currentQueues[existingIdx] : undefined;
 
           let finalCurrentQuota = quotaNum;
           if (existingQueue) {
@@ -921,11 +924,25 @@ export default function App() {
             DoctorName: record.DoctorName,
             MaxQuota: quotaNum,
             CurrentQuota: finalCurrentQuota,
-            LastUpdatedBy: authNameRef.current || authName || 'เจ้าหน้าที่',
+            LastUpdatedBy: activeName || 'เจ้าหน้าที่',
           };
 
           saveQueueToFirestore(newQueueRecord).catch(() => {});
-          currentQueues.push(newQueueRecord);
+          if (existingIdx !== -1) {
+            currentQueues[existingIdx] = newQueueRecord;
+            // Also deduplicate any extra entries matching same norm key
+            currentQueues = currentQueues.filter(
+              (q, idx) =>
+                idx === existingIdx ||
+                !(
+                  q.Date === dateStr &&
+                  q.DepartmentId === record.DepartmentId &&
+                  normalizeDoctorName(q.DoctorName) === normNewDoc
+                )
+            );
+          } else {
+            currentQueues.push(newQueueRecord);
+          }
         }
 
         try {
@@ -934,20 +951,43 @@ export default function App() {
         return currentQueues;
       });
     } else {
-      // Walk-in quota was removed or cancelled
-      setQueues((prev) => {
-        for (const dateStr of targetDates) {
-          const delKey = `${dateStr}_${record.DepartmentId}_${normNewDoc}`;
-          deleteQueueFromFirestore(delKey).catch(() => {});
-          deleteQueueFromFirestore(`${dateStr}_${record.DepartmentId}_${record.DoctorName}`).catch(() => {});
+      // Walk-in quota was removed or edited to a non-walk-in reason
+      const datesToClear = Array.from(new Set([...targetDates, ...prevDates]));
+      const extraKeys: string[] = [];
+      queuesRef.current.forEach((q) => {
+        const matchNew =
+          datesToClear.includes(q.Date) &&
+          q.DepartmentId === record.DepartmentId &&
+          normalizeDoctorName(q.DoctorName) === normNewDoc;
+        const matchOld =
+          prevRecord &&
+          oldNormDoc &&
+          datesToClear.includes(q.Date) &&
+          q.DepartmentId === prevRecord.DepartmentId &&
+          normalizeDoctorName(q.DoctorName) === oldNormDoc;
+        if (matchNew || matchOld) {
+          extraKeys.push(q.KeyDateDeptDoc);
         }
+      });
+
+      deleteMatchingQueuesFromFirestore(datesToClear, record.DepartmentId, record.DoctorName, extraKeys).catch(() => {});
+      if (prevRecord && oldNormDoc && (prevRecord.DepartmentId !== record.DepartmentId || oldNormDoc !== normNewDoc)) {
+        deleteMatchingQueuesFromFirestore(datesToClear, prevRecord.DepartmentId, prevRecord.DoctorName, extraKeys).catch(() => {});
+      }
+
+      setQueues((prev) => {
         const filtered = prev.filter((q) => {
-          const inRange = targetDates.includes(q.Date);
           const matchNew =
-            inRange &&
+            datesToClear.includes(q.Date) &&
             q.DepartmentId === record.DepartmentId &&
             normalizeDoctorName(q.DoctorName) === normNewDoc;
-          return !matchNew;
+          const matchOld =
+            prevRecord &&
+            oldNormDoc &&
+            datesToClear.includes(q.Date) &&
+            q.DepartmentId === prevRecord.DepartmentId &&
+            normalizeDoctorName(q.DoctorName) === oldNormDoc;
+          return !(matchNew || matchOld);
         });
         try {
           localStorage.setItem('app_queues', JSON.stringify(filtered));
@@ -986,63 +1026,78 @@ export default function App() {
 
   // Delete Absence Event with Correlated Quota Deletion (Both Parts Cancelled Together)
   const handleDeleteEvent = async (id: string) => {
-    if (!authPin || !authName) {
+    const activePin = authPinRef.current;
+    const activeName = authNameRef.current;
+    if (!activePin || !activeName) {
       requirePin(() => handleDeleteEvent(id));
       return;
     }
 
-    const target = events.find((e) => e.ID === id);
+    const target = eventsRef.current.find((e) => e.ID === id);
     if (!target) return;
 
-    // 1. Remove from events state
-    setEvents((prev) => prev.filter((e) => e.ID !== id));
+    // 1. Remove from events state & persist immediately
+    const remainingEvents = eventsRef.current.filter((e) => e.ID !== id);
+    setEvents(remainingEvents);
+    try {
+      localStorage.setItem('app_absence_events', JSON.stringify(remainingEvents));
+    } catch {}
 
-    // 2. Remove matching quota(s) from queues state across affected date range
-    const targetDates = [target.DateStart];
-    if (target.DateEnd && target.DateEnd !== target.DateStart) {
-      const [sy, sm, sd] = target.DateStart.split('-').map(Number);
-      const [ey, em, ed] = target.DateEnd.split('-').map(Number);
-      const cur = new Date(Date.UTC(sy, sm - 1, sd));
-      const stop = new Date(Date.UTC(ey, em - 1, ed));
-      while (cur <= stop) {
-        const y = cur.getUTCFullYear();
-        const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
-        const d = String(cur.getUTCDate()).padStart(2, '0');
-        const dStr = `${y}-${m}-${d}`;
-        if (!targetDates.includes(dStr)) targetDates.push(dStr);
-        cur.setUTCDate(cur.getUTCDate() + 1);
-      }
-    }
-
+    // 2. Determine affected dates where NO other walk-in quota event exists for the same doctor & department
+    const targetDates = getDateRangeList(target.DateStart, target.DateEnd);
     const normTargetDoc = normalizeDoctorName(target.DoctorName);
 
-    setQueues((prev) =>
-      prev.filter((q) => {
-        const isDateMatch = targetDates.includes(q.Date);
-        const isDeptMatch = q.DepartmentId === target.DepartmentId;
-        const isDocMatch =
-          !target.DoctorName || target.DoctorName === '-'
-            ? true
-            : normalizeDoctorName(q.DoctorName) === normTargetDoc;
-        return !(isDateMatch && isDeptMatch && isDocMatch);
-      })
-    );
+    const datesToDeleteQueue = targetDates.filter((dStr) => {
+      const stillHasOtherWalkInEvent = remainingEvents.some((e) => {
+        const inRange = e.DateStart <= dStr && (e.DateEnd || e.DateStart) >= dStr;
+        if (!inRange) return false;
+        if (e.DepartmentId !== target.DepartmentId) return false;
+        if (normalizeDoctorName(e.DoctorName) !== normTargetDoc) return false;
+        return (
+          e.Reason === 'จำกัดเคส walk-in' ||
+          e.Reason === 'ระบบโควตา Walk-in' ||
+          Boolean(e.WalkInQuota && Number(e.WalkInQuota) > 0)
+        );
+      });
+      return !stillHasOtherWalkInEvent;
+    });
+
+    // Collect exact existing queue keys before removing them from local state
+    const matchedQueueKeys: string[] = [];
+    const nextQueues = queuesRef.current.filter((q) => {
+      const isDateMatch = datesToDeleteQueue.includes(q.Date);
+      const isDeptMatch = q.DepartmentId === target.DepartmentId;
+      const isDocMatch =
+        !target.DoctorName || target.DoctorName === '-'
+          ? !q.DoctorName || q.DoctorName === '-' || normalizeDoctorName(q.DoctorName) === '-'
+          : normalizeDoctorName(q.DoctorName) === normTargetDoc;
+      if (isDateMatch && isDeptMatch && isDocMatch) {
+        if (q.KeyDateDeptDoc) matchedQueueKeys.push(q.KeyDateDeptDoc);
+        return false;
+      }
+      return true;
+    });
+
+    setQueues(nextQueues);
+    try {
+      localStorage.setItem('app_queues', JSON.stringify(nextQueues));
+    } catch {}
 
     setIsFormModalOpen(false);
     setEditingEvent(null);
     setIsDetailModalOpen(false);
     setInspectingEvent(null);
-    showToast('ยกเลิกรายการงดออกตรวจและโควตาคิวที่สัมพันธ์กันเรียบร้อยแล้ว', 'info');
+    showToast('ยกเลิกรายการงดออกตรวจและโควตาคิวที่สัมพันธ์กันทั้ง 2 ฝั่งเรียบร้อยแล้ว', 'info');
 
-    // 3. Delete from Firestore real-time cloud for both absence and walk-in quota collections
+    // 3. Delete from Firestore real-time cloud for both absence and ALL matching walk-in quota docs
     deleteAbsenceFromFirestore(id).catch(() => {});
-    for (const d of targetDates) {
-      const qKey = `${d}_${target.DepartmentId}_${target.DoctorName}`;
-      const normKey = `${d}_${target.DepartmentId}_${normTargetDoc}`;
-      deleteQueueFromFirestore(qKey).catch(() => {});
-      if (normKey !== qKey) {
-        deleteQueueFromFirestore(normKey).catch(() => {});
-      }
+    if (datesToDeleteQueue.length > 0) {
+      deleteMatchingQueuesFromFirestore(
+        datesToDeleteQueue,
+        target.DepartmentId,
+        target.DoctorName,
+        matchedQueueKeys
+      ).catch(() => {});
     }
 
     // Delete calendar event in background if synced
@@ -1057,49 +1112,61 @@ export default function App() {
   // Cancel Quota from Left Sidebar (Both Parts Cancelled Together)
   const handleCancelQueue = useCallback(
     (date: string, deptId: string, doctorName: string) => {
-      if (!authPin || !authName) {
+      const activePin = authPinRef.current;
+      const activeName = authNameRef.current;
+      if (!activePin || !activeName) {
         requirePin(() => handleCancelQueue(date, deptId, doctorName));
         return;
       }
 
-      const qKey = `${date}_${deptId}_${doctorName}`;
       const normDoc = normalizeDoctorName(doctorName);
-      const normKey = `${date}_${deptId}_${normDoc}`;
+      const matchedKeys: string[] = [];
 
-      // 1. Remove from queues state
-      setQueues((prev) =>
-        prev.filter(
-          (q) =>
-            q.KeyDateDeptDoc !== qKey &&
-            q.KeyDateDeptDoc !== normKey &&
-            !(q.Date === date && q.DepartmentId === deptId && normalizeDoctorName(q.DoctorName) === normDoc)
-        )
-      );
+      // 1. Remove from queues state & persist immediately
+      setQueues((prev) => {
+        const next = prev.filter((q) => {
+          const isMatch =
+            q.Date === date &&
+            q.DepartmentId === deptId &&
+            normalizeDoctorName(q.DoctorName) === normDoc;
+          if (isMatch && q.KeyDateDeptDoc) {
+            matchedKeys.push(q.KeyDateDeptDoc);
+          }
+          return !isMatch;
+        });
+        try {
+          localStorage.setItem('app_queues', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
 
       // 2. Find matching events on that date and remove them too
-      const matchingEvents = events.filter((e) => {
+      const matchingEvents = eventsRef.current.filter((e) => {
         const inRange = e.DateStart <= date && (e.DateEnd || e.DateStart) >= date;
         const sameDept = e.DepartmentId === deptId;
-        const sameDoc = !doctorName || doctorName === '-' ? true : normalizeDoctorName(e.DoctorName) === normDoc;
+        const sameDoc = normalizeDoctorName(e.DoctorName) === normDoc;
         return inRange && sameDept && sameDoc;
       });
 
       if (matchingEvents.length > 0) {
         const matchingIds = matchingEvents.map((e) => e.ID);
-        setEvents((prev) => prev.filter((e) => !matchingIds.includes(e.ID)));
+        setEvents((prev) => {
+          const next = prev.filter((e) => !matchingIds.includes(e.ID));
+          try {
+            localStorage.setItem('app_absence_events', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
         matchingIds.forEach((mId) => {
           deleteAbsenceFromFirestore(mId).catch(() => {});
         });
       }
 
-      // 3. Delete from Firestore
-      deleteQueueFromFirestore(qKey).catch(() => {});
-      if (normKey !== qKey) {
-        deleteQueueFromFirestore(normKey).catch(() => {});
-      }
+      // 3. Delete all matching queue docs from Firestore & broadcast
+      deleteMatchingQueuesFromFirestore([date], deptId, doctorName, matchedKeys).catch(() => {});
       showToast('ยกเลิกโควตาและรายการในปฏิทินที่สัมพันธ์กันเรียบร้อยแล้ว', 'info');
     },
-    [events, showToast]
+    [requirePin, showToast]
   );
 
   const handleShareLink = () => {
