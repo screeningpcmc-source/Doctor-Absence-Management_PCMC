@@ -12,7 +12,12 @@ import {
   FileText,
 } from 'lucide-react';
 import { AbsenceRecord, Department } from '../types';
-import { normalizeTimeType } from '../utils/absence-logic';
+import {
+  normalizeTimeType,
+  matchesTimeFilter,
+  TIME_SHIFT_FILTER_OPTIONS,
+  type TimeShiftFilter,
+} from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
 
 interface ListViewProps {
@@ -32,6 +37,7 @@ export const ListView: React.FC<ListViewProps> = ({
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [deptFilter, setDeptFilter] = useState('all');
+  const [timeFilter, setTimeFilter] = useState<TimeShiftFilter>('all');
   const [dateFilter, setDateFilter] = useState('');
   const [sortBy, setSortBy] = useState('created-desc');
 
@@ -61,6 +67,10 @@ export const ListView: React.FC<ListViewProps> = ({
       list = list.filter((e) => e.DepartmentId === deptFilter);
     }
 
+    if (timeFilter !== 'all') {
+      list = list.filter((e) => matchesTimeFilter(e, timeFilter));
+    }
+
     if (dateFilter) {
       list = list.filter((e) => e.DateStart <= dateFilter && e.DateEnd >= dateFilter);
     }
@@ -82,11 +92,12 @@ export const ListView: React.FC<ListViewProps> = ({
     });
 
     return list;
-  }, [events, searchTerm, deptFilter, dateFilter, sortBy, deptMap]);
+  }, [events, searchTerm, deptFilter, timeFilter, dateFilter, sortBy, deptMap]);
 
   const handleClear = () => {
     setSearchTerm('');
     setDeptFilter('all');
+    setTimeFilter('all');
     setDateFilter('');
     setSortBy('created-desc');
   };
@@ -112,7 +123,7 @@ export const ListView: React.FC<ListViewProps> = ({
 
       {/* Filter Card */}
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
           <div className="flex flex-col gap-1">
             <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
               ค้นหาคำค้น
@@ -142,6 +153,23 @@ export const ListView: React.FC<ListViewProps> = ({
               {departments.map((d) => (
                 <option key={d.id} value={d.id}>
                   {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+              ช่วงเวลาปฏิบัติงาน
+            </label>
+            <select
+              value={timeFilter}
+              onChange={(e) => setTimeFilter(e.target.value as TimeShiftFilter)}
+              className="w-full px-3 py-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs outline-none focus:border-teal-500 cursor-pointer font-semibold text-slate-700"
+            >
+              {TIME_SHIFT_FILTER_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
                 </option>
               ))}
             </select>
@@ -215,9 +243,9 @@ export const ListView: React.FC<ListViewProps> = ({
               shift === 'out'
                 ? 'นอกเวลา'
                 : shift === 'out_weekend'
-                ? 'นอกเวลา ส.-อ.'
+                ? 'นอกเวลา-เสาร์อาทิตย์'
                 : shift === 'both'
-                ? 'ใน/นอกเวลา'
+                ? 'ในเวลา / นอกเวลา'
                 : 'ในเวลา';
 
             const isWalkIn = evt.Reason === 'จำกัดเคส walk-in' || evt.Reason === 'ระบบโควตา Walk-in';

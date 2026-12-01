@@ -107,6 +107,32 @@ export function normalizeTimeType(evt: Partial<AbsenceRecord>): 'in' | 'out' | '
   return 'in';
 }
 
+export type TimeShiftFilter = 'all' | 'in' | 'out' | 'out_weekend';
+
+export const TIME_SHIFT_FILTER_OPTIONS: ReadonlyArray<{
+  value: TimeShiftFilter;
+  label: string;
+  shortLabel: string;
+}> = [
+  { value: 'all', label: 'ทุกช่วงเวลา', shortLabel: 'ทั้งหมด' },
+  { value: 'in', label: 'ในเวลาราชการ', shortLabel: 'ในเวลา' },
+  { value: 'out', label: 'นอกเวลาราชการ', shortLabel: 'นอกเวลา' },
+  { value: 'out_weekend', label: 'นอกเวลา-เสาร์อาทิตย์', shortLabel: 'นอกเวลา-เสาร์อาทิตย์' },
+];
+
+/**
+ * Check whether an absence/quota record belongs to the selected time-shift filter.
+ * Note: 'both' (ในและนอกเวลา 08:00-20:00) spans both 'in' and 'out' shifts.
+ */
+export function matchesTimeFilter(evt: Partial<AbsenceRecord>, filter: TimeShiftFilter): boolean {
+  if (filter === 'all') return true;
+  const shift = normalizeTimeType(evt);
+  if (filter === 'in') return shift === 'in' || shift === 'both';
+  if (filter === 'out') return shift === 'out' || shift === 'both';
+  if (filter === 'out_weekend') return shift === 'out_weekend';
+  return true;
+}
+
 /**
  * Deduct a quota safely with boundary checking
  */

@@ -5,6 +5,7 @@ import {
   restoreQueueQuota,
   adjustAdminQueue,
   normalizeTimeType,
+  matchesTimeFilter,
   getReasonCategory,
   isCriticalEvent,
   calculateNurseProductivity,
@@ -55,6 +56,32 @@ test('normalizeTimeType returns correct shifts', () => {
   assert.equal(normalizeTimeType({ TimeStart: '16:00:00', TimeEnd: '20:00:00' }), 'out');
   assert.equal(normalizeTimeType({ TimeStart: '08:00:00', TimeEnd: '12:00:00' }), 'out_weekend');
   assert.equal(normalizeTimeType({ TimeStart: '08:00:00', TimeEnd: '20:00:00' }), 'both');
+});
+
+test('matchesTimeFilter filters shifts accurately including both', () => {
+  const inShift = { TimeType: 'in' };
+  const outShift = { TimeType: 'out' };
+  const weekendShift = { TimeType: 'out_weekend' };
+  const bothShift = { TimeType: 'both' };
+
+  assert.equal(matchesTimeFilter(inShift, 'all'), true);
+  assert.equal(matchesTimeFilter(outShift, 'all'), true);
+  assert.equal(matchesTimeFilter(weekendShift, 'all'), true);
+
+  assert.equal(matchesTimeFilter(inShift, 'in'), true);
+  assert.equal(matchesTimeFilter(bothShift, 'in'), true);
+  assert.equal(matchesTimeFilter(outShift, 'in'), false);
+  assert.equal(matchesTimeFilter(weekendShift, 'in'), false);
+
+  assert.equal(matchesTimeFilter(outShift, 'out'), true);
+  assert.equal(matchesTimeFilter(bothShift, 'out'), true);
+  assert.equal(matchesTimeFilter(inShift, 'out'), false);
+  assert.equal(matchesTimeFilter(weekendShift, 'out'), false);
+
+  assert.equal(matchesTimeFilter(weekendShift, 'out_weekend'), true);
+  assert.equal(matchesTimeFilter(inShift, 'out_weekend'), false);
+  assert.equal(matchesTimeFilter(outShift, 'out_weekend'), false);
+  assert.equal(matchesTimeFilter(bothShift, 'out_weekend'), false);
 });
 
 test('getReasonCategory maps correctly', () => {

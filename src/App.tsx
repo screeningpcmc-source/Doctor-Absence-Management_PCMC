@@ -1202,24 +1202,26 @@ export default function App() {
 
   return (
     <div className="h-screen w-full flex flex-col overflow-hidden text-slate-800 bg-[#f4f7f6] font-sans">
-      <Header
-        currentView={currentView}
-        onSelectView={setCurrentView}
-        authPin={authPin}
-        authName={authName}
-        onOpenPinLogin={() => setIsPinModalOpen(true)}
-        onPinLogout={handlePinLogout}
-        onOpenAddModal={() => handleOpenAdd()}
-        googleUser={googleUser}
-        onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
-        onGoogleSignIn={handleGoogleSignIn}
-        onGoogleSignOut={handleGoogleSignOut}
-        isSyncing={isSyncing}
-        onSyncWorkspace={handleSyncWorkspace}
-        spreadsheetUrl={spreadsheetUrl}
-        hasGASConfigured={Boolean(gasUrl)}
-        onShareLink={handleShareLink}
-      />
+      {currentView !== 'calendar' && (
+        <Header
+          currentView={currentView}
+          onSelectView={setCurrentView}
+          authPin={authPin}
+          authName={authName}
+          onOpenPinLogin={() => setIsPinModalOpen(true)}
+          onPinLogout={handlePinLogout}
+          onOpenAddModal={() => handleOpenAdd()}
+          googleUser={googleUser}
+          onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
+          onGoogleSignIn={handleGoogleSignIn}
+          onGoogleSignOut={handleGoogleSignOut}
+          isSyncing={isSyncing}
+          onSyncWorkspace={handleSyncWorkspace}
+          spreadsheetUrl={spreadsheetUrl}
+          hasGASConfigured={Boolean(gasUrl)}
+          onShareLink={handleShareLink}
+        />
+      )}
 
       <main className="flex-1 flex flex-col overflow-hidden relative">
         {currentView === 'calendar' && (
@@ -1244,6 +1246,12 @@ export default function App() {
             onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
             onShareLink={handleShareLink}
             authPin={authPin}
+            authName={authName}
+            onOpenPinLogin={() => setIsPinModalOpen(true)}
+            onPinLogout={handlePinLogout}
+            onSyncWorkspace={handleSyncWorkspace}
+            isSyncing={isSyncing}
+            hasCloudSync={Boolean(gasUrl || googleUser)}
           />
         )}
 
