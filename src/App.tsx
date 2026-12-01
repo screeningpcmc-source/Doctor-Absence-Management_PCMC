@@ -175,6 +175,10 @@ export default function App() {
   const [pendingAction, setPendingAction] = useState<(() => void) | null>(null);
   const [isFormModalOpen, setIsFormModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<AbsenceRecord | null>(null);
+  const [presetFormOptions, setPresetFormOptions] = useState<{
+    departmentId?: string;
+    reason?: string;
+  } | null>(null);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [inspectingEvent, setInspectingEvent] = useState<AbsenceRecord | null>(null);
   const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
@@ -1177,14 +1181,16 @@ export default function App() {
 
   const handleOpenEdit = (record: AbsenceRecord) => {
     requirePin(() => {
+      setPresetFormOptions(null);
       setEditingEvent(record);
       setIsFormModalOpen(true);
     });
   };
 
-  const handleOpenAdd = () => {
+  const handleOpenAdd = (preset?: { departmentId?: string; reason?: string }) => {
     requirePin(() => {
       setEditingEvent(null);
+      setPresetFormOptions(preset || null);
       setIsFormModalOpen(true);
     });
   };
@@ -1195,7 +1201,7 @@ export default function App() {
   };
 
   return (
-    <div className="h-screen w-full flex flex-col overflow-hidden text-slate-800 bg-slate-50 font-sans">
+    <div className="h-screen w-full flex flex-col overflow-hidden text-slate-800 bg-[#f4f7f6] font-sans">
       <Header
         currentView={currentView}
         onSelectView={setCurrentView}
@@ -1203,7 +1209,7 @@ export default function App() {
         authName={authName}
         onOpenPinLogin={() => setIsPinModalOpen(true)}
         onPinLogout={handlePinLogout}
-        onOpenAddModal={handleOpenAdd}
+        onOpenAddModal={() => handleOpenAdd()}
         googleUser={googleUser}
         onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
         onGoogleSignIn={handleGoogleSignIn}
@@ -1226,9 +1232,17 @@ export default function App() {
             selectedDate={selectedDate}
             onSelectDate={setSelectedDate}
             onOpenEventDetail={handleOpenDetail}
+            onEditEvent={handleOpenEdit}
+            onOpenAddModal={() => handleOpenAdd()}
+            onOpenQuotaModal={(deptId) =>
+              handleOpenAdd({ departmentId: deptId, reason: 'จำกัดเคส walk-in' })
+            }
             onDeductQueue={handleDeductQueue}
             onRestoreQueue={handleRestoreQueue}
             onCancelQueue={handleCancelQueue}
+            onSelectView={setCurrentView}
+            onOpenGoogleModal={() => setIsGoogleModalOpen(true)}
+            onShareLink={handleShareLink}
             authPin={authPin}
           />
         )}
@@ -1297,10 +1311,12 @@ export default function App() {
         onClose={() => {
           setIsFormModalOpen(false);
           setEditingEvent(null);
+          setPresetFormOptions(null);
         }}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
         initialData={editingEvent}
+        presetOptions={presetFormOptions}
         departments={departments}
         reasons={reasons}
         selectedDate={selectedDate}

@@ -1,18 +1,30 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import {
   CalendarDays,
   Clock,
   AlertCircle,
   FileText,
-  Users,
   ChevronLeft,
   ChevronRight,
-  ChevronDown,
   Plus,
+  Minus,
   Smile,
   Filter,
   Calendar,
   ClipboardList,
+  Search,
+  Edit3,
+  ShieldCheck,
+  SlidersHorizontal,
+  BarChart2,
+  List,
+  Settings,
+  Share2,
+  UserRound,
+  Building2,
+  Ban,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
 import { AbsenceRecord, Department, QueueRecord, HolidayItem } from '../types';
 import { normalizeTimeType, normalizeDoctorName, getOperationalToday } from '../utils/absence-logic';
@@ -26,11 +38,50 @@ interface CalendarViewProps {
   selectedDate: string;
   onSelectDate: (dateStr: string) => void;
   onOpenEventDetail: (event: AbsenceRecord) => void;
+  onEditEvent?: (event: AbsenceRecord) => void;
+  onOpenAddModal?: () => void;
+  onOpenQuotaModal?: (deptId: string) => void;
   onDeductQueue: (date: string, deptId: string, doctorName: string) => void;
   onRestoreQueue: (date: string, deptId: string, doctorName: string) => void;
   onCancelQueue?: (date: string, deptId: string, doctorName: string) => void;
+  onSelectView?: (view: string) => void;
+  onOpenGoogleModal?: () => void;
+  onShareLink?: () => void;
   authPin: string;
 }
+
+const MONTH_NAMES_THAI = [
+  'มกราคม',
+  'กุมภาพันธ์',
+  'มีนาคม',
+  'เมษายน',
+  'พฤษภาคม',
+  'มิถุนายน',
+  'กรกฎาคม',
+  'สิงหาคม',
+  'กันยายน',
+  'ตุลาคม',
+  'พฤศจิกายน',
+  'ธันวาคม',
+];
+
+const SHORT_MONTHS_THAI = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+const SHORT_DAYS_THAI = ['อา.', 'จ.', 'อ.', 'พ.', 'พฤ.', 'ศ.', 'ส.'];
+const FULL_DAYS_THAI = ['วันอาทิตย์', 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัสบดี', 'วันศุกร์', 'วันเสาร์'];
 
 export const CalendarView: React.FC<CalendarViewProps> = ({
   events,
@@ -41,20 +92,43 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   selectedDate,
   onSelectDate,
   onOpenEventDetail,
+  onEditEvent,
+  onOpenAddModal,
+  onOpenQuotaModal,
   onDeductQueue,
   onRestoreQueue,
+  onSelectView,
+  onOpenGoogleModal,
+  onShareLink,
+  authPin,
 }) => {
-  // Mobile / Tablet Tab view mode: defaults to 'agenda-quota' so daily agenda and doctor quotas appear first
+  // Mobile / Tablet Tab view mode: defaults to 'agenda-quota' so daily agenda & quotas appear FIRST
   const [mobileTab, setMobileTab] = useState<'agenda-quota' | 'calendar'>('agenda-quota');
 
-  // Calendar navigation state
+  // Shared live search query & department filter
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>('all');
+
+  // Calendar month navigation state
   const [currentMonthDate, setCurrentMonthDate] = useState<Date>(() => {
-    const [y, m, d] = selectedDate.split('-').map(Number);
-    return new Date(y, m - 1, d || 1);
+    const [y, m] = selectedDate.split('-').map(Number);
+    return new Date(y, (m || 1) - 1, 1);
   });
+
+  // Sync displayed calendar month when selectedDate shifts to a different month
+  useEffect(() => {
+    const [sy, sm] = selectedDate.split('-').map(Number);
+    if (sy && sm) {
+      setCurrentMonthDate((prev) => {
+        if (prev.getFullYear() === sy && prev.getMonth() === sm - 1) return prev;
+        return new Date(sy, sm - 1, 1);
+      });
+    }
+  }, [selectedDate]);
 
   const year = currentMonthDate.getFullYear();
   const month = currentMonthDate.getMonth();
+  const operationalToday = getOperationalToday();
 
   const handlePrevMonth = () => {
     setCurrentMonthDate(new Date(year, month - 1, 1));
@@ -64,8 +138,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     setCurrentMonthDate(new Date(year, month + 1, 1));
   };
 
-  const operationalToday = getOperationalToday();
-
   const handleTodayClick = () => {
     const todayStr = getOperationalToday();
     const [ty, tm] = todayStr.split('-').map(Number);
@@ -73,36 +145,60 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     onSelectDate(todayStr);
   };
 
-  // Day navigation for Mobile/Tablet
-  const handlePrevDay = () => {
-    const [y, m, d] = selectedDate.split('-').map(Number);
-    const dt = new Date(y, m - 1, d - 1);
-    const py = dt.getFullYear();
-    const pm = String(dt.getMonth() + 1).padStart(2, '0');
-    const pd = String(dt.getDate()).padStart(2, '0');
-    const newDate = `${py}-${pm}-${pd}`;
-    onSelectDate(newDate);
-    if (dt.getMonth() !== month || dt.getFullYear() !== year) {
-      setCurrentMonthDate(new Date(py, dt.getMonth(), 1));
-    }
+  // Formatters
+  const formatThaiDate = (dStr: string) => {
+    if (!dStr) return '';
+    const [y, mon, d] = dStr.split('-').map(Number);
+    return `${d} ${SHORT_MONTHS_THAI[mon - 1]} ${y + 543}`;
   };
 
-  const handleNextDay = () => {
-    const [y, m, d] = selectedDate.split('-').map(Number);
-    const dt = new Date(y, m - 1, d + 1);
-    const ny = dt.getFullYear();
-    const nm = String(dt.getMonth() + 1).padStart(2, '0');
-    const nd = String(dt.getDate()).padStart(2, '0');
-    const newDate = `${ny}-${nm}-${nd}`;
-    onSelectDate(newDate);
-    if (dt.getMonth() !== month || dt.getFullYear() !== year) {
-      setCurrentMonthDate(new Date(ny, dt.getMonth(), 1));
-    }
+  const formatThaiNumericDate = (dStr: string) => {
+    if (!dStr) return '';
+    const [y, mon, d] = dStr.split('-').map(Number);
+    return `${String(d).padStart(2, '0')}/${String(mon).padStart(2, '0')}/${y + 543}`;
   };
 
-  // Build grid days for the month
+  const getThaiDayOfWeek = (dStr: string) => {
+    if (!dStr) return '';
+    const [y, mon, d] = dStr.split('-').map(Number);
+    const dt = new Date(y, mon - 1, d);
+    return FULL_DAYS_THAI[dt.getDay()];
+  };
+
+  // 7-Day Week Date Strip centered around selectedDate (2 days before + selectedDate + 4 days after)
+  const weekStripDays = useMemo(() => {
+    const [sy, sm, sd] = selectedDate.split('-').map(Number);
+    const list: Array<{
+      dateStr: string;
+      shortDay: string;
+      dayNum: number;
+      shortMonth: string;
+      buddhistYear: number;
+      isToday: boolean;
+      isSelected: boolean;
+    }> = [];
+    for (let offset = -1; offset <= 5; offset++) {
+      const dt = new Date(Date.UTC(sy, sm - 1, sd + offset));
+      const y = dt.getUTCFullYear();
+      const m = dt.getUTCMonth() + 1;
+      const d = dt.getUTCDate();
+      const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+      list.push({
+        dateStr,
+        shortDay: SHORT_DAYS_THAI[dt.getUTCDay()],
+        dayNum: d,
+        shortMonth: SHORT_MONTHS_THAI[m - 1],
+        buddhistYear: y + 543,
+        isToday: dateStr === operationalToday,
+        isSelected: dateStr === selectedDate,
+      });
+    }
+    return list;
+  }, [selectedDate, operationalToday]);
+
+  // Build monthly grid days
   const calendarDays = useMemo(() => {
-    const firstDayIndex = new Date(year, month, 1).getDay(); // 0 = Sun
+    const firstDayIndex = new Date(year, month, 1).getDay();
     const lastDate = new Date(year, month + 1, 0).getDate();
     const prevLastDate = new Date(year, month, 0).getDate();
 
@@ -116,7 +212,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
     const pad = (n: number) => String(n).padStart(2, '0');
 
-    // Previous month padding
     for (let i = firstDayIndex - 1; i >= 0; i--) {
       const d = prevLastDate - i;
       const prevM = month === 0 ? 12 : month;
@@ -132,7 +227,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       });
     }
 
-    // Current month days
     for (let d = 1; d <= lastDate; d++) {
       const dateStr = `${year}-${pad(month + 1)}-${pad(d)}`;
       const dayOfWeek = new Date(year, month, d).getDay();
@@ -145,7 +239,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       });
     }
 
-    // Next month padding to reach multiple of 7
     const remaining = (7 - (days.length % 7)) % 7;
     for (let d = 1; d <= remaining; d++) {
       const nextM = month === 11 ? 1 : month + 2;
@@ -164,16 +257,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return days;
   }, [year, month]);
 
-  // Department filter state
-  const [selectedDeptFilter, setSelectedDeptFilter] = useState<string>('all');
-
-  // Filtered events based on department selection
+  // Filtered events for calendar dot indicators
   const filteredEventsForCalendar = useMemo(() => {
     if (selectedDeptFilter === 'all') return events;
     return events.filter((e) => e.DepartmentId === selectedDeptFilter);
   }, [events, selectedDeptFilter]);
 
-  // Index events by date for O(1) cell lookup
   const eventsByDate = useMemo(() => {
     const map = new Map<string, AbsenceRecord[]>();
     for (const evt of filteredEventsForCalendar) {
@@ -209,11 +298,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return map;
   }, [holidays]);
 
-  // Active queues for selectedDate (Strict de-duplication to prevent duplicate cards + auto-include doctor walk-in restrictions from events)
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  // Active queues for selectedDate (deterministically sorted so cards NEVER shift on -1/+1)
   const activeQueues = useMemo(() => {
     const map = new Map<string, QueueRecord>();
 
-    // 1. Add explicitly recorded queues for selectedDate
     for (const q of queues) {
       if (q.Date !== selectedDate) continue;
       if (selectedDeptFilter !== 'all' && q.DepartmentId !== selectedDeptFilter) continue;
@@ -225,14 +315,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         if (q.CurrentQuota < existing.CurrentQuota) {
           map.set(key, q);
         } else if (existing.CurrentQuota < q.CurrentQuota) {
-          // keep existing with counted quota
+          // preserve counted quota
         } else if (q.MaxQuota > existing.MaxQuota) {
           map.set(key, q);
         }
       }
     }
 
-    // 2. Also ensure every doctor/department event on selectedDate with a walk-in quota limit is represented
     for (const evt of events) {
       const inRange = evt.DateStart <= selectedDate && (evt.DateEnd || evt.DateStart) >= selectedDate;
       if (!inRange) continue;
@@ -262,7 +351,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => {
+    let list = Array.from(map.values()).sort((a, b) => {
       const orderA = deptMap.get(a.DepartmentId)?.order ?? 999;
       const orderB = deptMap.get(b.DepartmentId)?.order ?? 999;
       if (orderA !== orderB) return orderA - orderB;
@@ -277,54 +366,230 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
       return a.KeyDateDeptDoc.localeCompare(b.KeyDateDeptDoc, 'th');
     });
-  }, [queues, selectedDate, selectedDeptFilter, events, deptMap]);
 
-  // Fallback departments to show in queue bar
+    if (normalizedQuery) {
+      list = list.filter((q) => {
+        const dptName = deptMap.get(q.DepartmentId)?.name || q.DepartmentId;
+        return (
+          q.DoctorName.toLowerCase().includes(normalizedQuery) ||
+          dptName.toLowerCase().includes(normalizedQuery)
+        );
+      });
+    }
+
+    return list;
+  }, [queues, selectedDate, selectedDeptFilter, events, deptMap, normalizedQuery]);
+
   const defaultTrackedDeptIds = ['internal', 'surgery', 'pediatric', 'obs', 'ortho', 'cardio'];
 
-  // Events on selectedDate filtered by department
-  const agendaEvents = useMemo(() => {
-    return events.filter((e) => {
-      const inRange = e.DateStart <= selectedDate && (e.DateEnd || e.DateStart) >= selectedDate;
-      if (!inRange) return false;
-      if (selectedDeptFilter !== 'all' && e.DepartmentId !== selectedDeptFilter) return false;
+  const normalTrackedDeptIds = useMemo(() => {
+    return defaultTrackedDeptIds.filter((deptId) => {
+      if (selectedDeptFilter !== 'all' && deptId !== selectedDeptFilter) return false;
+      if (activeQueues.some((q) => q.DepartmentId === deptId)) return false;
+      const dpt = deptMap.get(deptId);
+      if (!dpt) return false;
+      if (normalizedQuery) {
+        return dpt.name.toLowerCase().includes(normalizedQuery);
+      }
       return true;
     });
-  }, [events, selectedDate, selectedDeptFilter]);
+  }, [activeQueues, selectedDeptFilter, deptMap, normalizedQuery]);
 
-  const monthNamesThai = [
-    'มกราคม', 'กุมภาพันธ์', 'มีนาคม', 'เมษายน', 'พฤษภาคม', 'มิถุนายน',
-    'กรกฎาคม', 'สิงหาคม', 'กันยายน', 'ตุลาคม', 'พฤศจิกายน', 'ธันวาคม',
-  ];
+  // Daily agenda events filtered by selectedDate, department, and live search query
+  const agendaEvents = useMemo(() => {
+    return events
+      .filter((e) => {
+        const inRange = e.DateStart <= selectedDate && (e.DateEnd || e.DateStart) >= selectedDate;
+        if (!inRange) return false;
+        if (selectedDeptFilter !== 'all' && e.DepartmentId !== selectedDeptFilter) return false;
+        if (normalizedQuery) {
+          const dptName = deptMap.get(e.DepartmentId)?.name || e.DepartmentId;
+          const haystack = `${e.DoctorName} ${dptName} ${e.Specialty || ''} ${e.Reason} ${e.Note || ''}`.toLowerCase();
+          return haystack.includes(normalizedQuery);
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const orderA = deptMap.get(a.DepartmentId)?.order ?? 999;
+        const orderB = deptMap.get(b.DepartmentId)?.order ?? 999;
+        if (orderA !== orderB) return orderA - orderB;
+        return (a.DoctorName || '').localeCompare(b.DoctorName || '', 'th');
+      });
+  }, [events, selectedDate, selectedDeptFilter, normalizedQuery, deptMap]);
 
-  const formatThaiDate = (dStr: string) => {
-    if (!dStr) return '';
-    const m = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
-    const [y, mon, d] = dStr.split('-').map(Number);
-    return `${d} ${m[mon - 1]} ${y + 543}`;
-  };
+  // Year options for Buddhist Era dropdown
+  const yearOptions = useMemo(() => {
+    const baseYear = new Date().getFullYear();
+    const years: number[] = [];
+    for (let y = baseYear - 2; y <= baseYear + 3; y++) {
+      years.push(y);
+    }
+    return years;
+  }, []);
 
-  const getThaiDayOfWeek = (dStr: string) => {
-    if (!dStr) return '';
-    const [y, mon, d] = dStr.split('-').map(Number);
-    const dt = new Date(y, mon - 1, d);
-    const days = ['วันอาทิตย์', 'วันจันทร์', 'วันอังคาร', 'วันพุธ', 'วันพฤหัสบดี', 'วันศุกร์', 'วันเสาร์'];
-    return days[dt.getDay()];
-  };
+  // Reusable Mini Calendar Card (used in PC Left Sidebar & Mobile Tab 2)
+  const renderCalendarCard = (compact: boolean) => (
+    <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs">
+      <div className="flex items-center justify-between mb-3">
+        <div className="flex items-center gap-2 text-slate-900 font-bold text-sm">
+          <CalendarDays className="w-4 h-4 text-[#0d5c54]" />
+          <span>ปฏิทินเลือกวัน</span>
+        </div>
+        {holidaysByDate.get(selectedDate) && (
+          <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md truncate max-w-[115px]">
+            🎌 วันหยุด
+          </span>
+        )}
+      </div>
 
-  // Helper renderer for Quota Cards
-  const renderQuotaCard = (q: QueueRecord, isMobileGrid?: boolean) => {
+      {/* Month & Buddhist Year Dropdown Selector */}
+      <div className="flex items-center justify-between gap-1 mb-3">
+        <button
+          type="button"
+          onClick={handlePrevMonth}
+          className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer shrink-0"
+          title="เดือนก่อนหน้า"
+        >
+          <ChevronLeft className="w-4 h-4" />
+        </button>
+
+        <div className="flex items-center gap-1.5 min-w-0 flex-1 justify-center">
+          <select
+            value={month}
+            onChange={(e) => setCurrentMonthDate(new Date(year, Number(e.target.value), 1))}
+            className="bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-slate-800 outline-none focus:border-[#0d5c54] cursor-pointer max-w-[96px] truncate"
+          >
+            {MONTH_NAMES_THAI.map((mName, idx) => (
+              <option key={mName} value={idx}>
+                {mName}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={year}
+            onChange={(e) => setCurrentMonthDate(new Date(Number(e.target.value), month, 1))}
+            className="bg-[#e6f4f1] border border-[#b7dfd7] rounded-lg px-2 py-1 text-xs font-bold text-[#0d5c54] outline-none cursor-pointer tabular-nums"
+          >
+            {yearOptions.map((y) => (
+              <option key={y} value={y}>
+                พ.ศ. {y + 543}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <button
+          type="button"
+          onClick={handleNextMonth}
+          className="w-8 h-8 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer shrink-0"
+          title="เดือนถัดไป"
+        >
+          <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Weekday Headers */}
+      <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-bold py-1.5 border-b border-slate-100">
+        <div className="text-rose-500">อา</div>
+        <div className="text-slate-500">จ</div>
+        <div className="text-slate-500">อ</div>
+        <div className="text-slate-500">พ</div>
+        <div className="text-slate-500">พฤ</div>
+        <div className="text-slate-500">ศ</div>
+        <div className="text-indigo-500">ส</div>
+      </div>
+
+      {/* Day Grid */}
+      <div className={`grid grid-cols-7 gap-1 pt-1.5 ${compact ? '' : 'gap-1.5'}`}>
+        {calendarDays.map((cell) => {
+          const dayEvents = eventsByDate.get(cell.dateStr) || [];
+          const holiday = holidaysByDate.get(cell.dateStr);
+          const isSelected = cell.dateStr === selectedDate;
+          const isToday = cell.dateStr === operationalToday;
+          const hasWalkInEvent = dayEvents.some(
+            (e) =>
+              e.Reason === 'จำกัดเคส walk-in' ||
+              e.Reason === 'ระบบโควตา Walk-in' ||
+              Boolean(e.WalkInQuota && Number(e.WalkInQuota) > 0)
+          );
+
+          return (
+            <button
+              key={cell.dateStr}
+              type="button"
+              onClick={() => onSelectDate(cell.dateStr)}
+              title={
+                holiday
+                  ? `${formatThaiDate(cell.dateStr)} — ${holiday.title}`
+                  : `${formatThaiDate(cell.dateStr)}${dayEvents.length > 0 ? ` (${dayEvents.length} รายการ)` : ''}`
+              }
+              className={`relative flex flex-col items-center justify-center rounded-lg transition-all cursor-pointer tabular-nums ${
+                compact ? 'h-9 text-xs' : 'h-11 sm:h-12 text-xs sm:text-sm'
+              } ${
+                isSelected
+                  ? 'bg-[#0d5c54] text-white font-bold shadow-xs'
+                  : isToday
+                  ? 'bg-[#e6f4f1] text-[#0d5c54] font-bold ring-1 ring-[#0d5c54]/40'
+                  : holiday
+                  ? 'bg-rose-50 text-rose-700 font-bold hover:bg-rose-100'
+                  : cell.isCurrentMonth
+                  ? cell.isSun
+                    ? 'text-rose-500 font-semibold hover:bg-slate-100'
+                    : cell.isSat
+                    ? 'text-indigo-600 font-semibold hover:bg-slate-100'
+                    : 'text-slate-800 font-semibold hover:bg-slate-100'
+                  : 'text-slate-300 font-normal hover:bg-slate-50'
+              }`}
+            >
+              <span>{cell.dayNumber}</span>
+              {dayEvents.length > 0 && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
+                    isSelected
+                      ? 'bg-white'
+                      : hasWalkInEvent
+                      ? 'bg-[#0d5c54]'
+                      : 'bg-rose-500'
+                  }`}
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Footer Today Jump */}
+      <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-slate-100">
+        <span className="text-[11px] font-medium text-slate-500">ปฏิทินปี พ.ศ.</span>
+        <button
+          type="button"
+          onClick={handleTodayClick}
+          className="px-2.5 py-1 rounded-lg bg-[#e6f4f1] hover:bg-[#d6ede8] border border-[#b7dfd7] text-[#0d5c54] text-[11px] font-bold cursor-pointer tabular-nums transition-colors"
+        >
+          วันนี้ ({formatThaiNumericDate(operationalToday)})
+        </button>
+      </div>
+    </div>
+  );
+
+  // Reusable Quota Card matching the attached mockup
+  const renderQuotaCard = (q: QueueRecord) => {
     const dpt = deptMap.get(q.DepartmentId) || {
       name: q.DepartmentId,
-      color: '#0d9488',
-      bg: '#f0fdfa',
-      text: '#0f766e',
+      color: '#0d5c54',
+      bg: '#e6f4f1',
+      text: '#0d5c54',
     };
     const currentQ = q.CurrentQuota;
+    const maxQ = q.MaxQuota || 1;
+    const isFull = currentQ === 0;
+    const fillPercent = Math.max(0, Math.min(100, Math.round((currentQ / maxQ) * 100)));
+
     const docLabel =
       q.DoctorName && q.DoctorName.trim() !== '' && q.DoctorName !== '-'
         ? q.DoctorName
-        : `ระดับแผนก (${dpt.name})`;
+        : `ระดับแผนก`;
 
     const matchingEvt = events.find((e) => {
       const inRange = e.DateStart <= q.Date && (e.DateEnd || e.DateStart) >= q.Date;
@@ -344,56 +609,131 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return (
       <div
         key={q.KeyDateDeptDoc}
-        className={`w-full border border-teal-200 bg-gradient-to-b from-teal-50/50 to-white shadow-2xs rounded-xl p-2.5 flex flex-col items-center justify-between text-center select-none hover:border-teal-400 hover:shadow-xs transition-all relative group ${
-          isMobileGrid ? 'min-h-[140px]' : ''
+        className={`rounded-2xl border overflow-hidden transition-colors select-none ${
+          isFull
+            ? 'border-rose-300 bg-rose-50/40'
+            : 'border-slate-200/90 bg-white hover:border-slate-300'
         }`}
       >
+        {/* Top Dept & Doctor Header Strip */}
         <div
           onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-          className="text-[11px] font-bold w-full py-0.5 rounded px-1.5 truncate text-center cursor-pointer hover:opacity-90 shadow-2xs mb-1"
-          style={{ backgroundColor: dpt.bg, color: dpt.text }}
-          title={matchingEvt ? 'คลิกดูรายละเอียดรายการ' : deptDisplayLabel}
+          className={`px-3.5 py-2 flex items-center justify-between gap-2 ${
+            matchingEvt ? 'cursor-pointer' : ''
+          } ${isFull ? 'bg-rose-100/80 text-rose-900' : 'bg-slate-100/80 text-slate-800'}`}
+          title={matchingEvt ? 'คลิกเพื่อดูรายละเอียดและแก้ไข/ยกเลิกรายการ' : undefined}
         >
-          {deptDisplayLabel}
-        </div>
-
-        <div
-          onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-          className="text-[11px] text-slate-700 font-semibold truncate max-w-full my-0.5 cursor-pointer hover:text-teal-700"
-          title={`${docLabel} ${matchingEvt ? '(คลิกดูรายละเอียด)' : ''}`}
-        >
-          {docLabel}
-        </div>
-
-        <div className="flex items-center justify-center gap-2.5 my-1.5">
-          <button
-            onClick={() => onDeductQueue(q.Date, q.DepartmentId, q.DoctorName)}
-            className={`text-3xl font-black tracking-tight leading-none transition-transform active:scale-95 cursor-pointer ${
-              currentQ === 0 ? 'text-rose-500' : 'text-teal-700 hover:text-teal-800'
-            }`}
-            title="คลิกเพื่อตัดหักยอดคิว (-1)"
-          >
-            {currentQ}
-          </button>
-          <button
-            onClick={() => onRestoreQueue(q.Date, q.DepartmentId, q.DoctorName)}
-            className="w-7 h-7 flex items-center justify-center bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 rounded-md hover:border-teal-300 font-bold active:scale-95 shadow-2xs cursor-pointer transition-all"
-            title="คืนคิว (+1)"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="w-full flex items-center justify-center pt-1 border-t border-teal-100/60 mt-1">
-          <span className="text-[10px] font-bold text-teal-800 bg-teal-100/70 px-2 py-0.5 rounded-full">
-            จำกัด: {q.MaxQuota} คิว
+          <span className="text-xs font-bold truncate">
+            แผนก {deptDisplayLabel}
+            {docLabel !== 'ระดับแผนก' ? ` / ${docLabel}` : ''}
           </span>
+        </div>
+
+        {/* Body: Big Fraction + [-][+] Touch Buttons + Progress Bar */}
+        <div className="p-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-baseline gap-1 tabular-nums">
+              <span
+                className={`text-3xl font-black leading-none tracking-tight ${
+                  isFull ? 'text-rose-600' : 'text-[#0d5c54]'
+                }`}
+              >
+                {currentQ}
+              </span>
+              <span className="text-lg font-bold text-slate-700">/ {maxQ} คิว</span>
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => onDeductQueue(q.Date, q.DepartmentId, q.DoctorName)}
+                className={`w-10 h-10 flex items-center justify-center rounded-xl border font-bold active:scale-95 transition-all cursor-pointer ${
+                  isFull
+                    ? 'border-rose-200 bg-white text-rose-400 hover:bg-rose-50'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:border-[#0d5c54]'
+                }`}
+                title="ตัดคิว (-1 เคส)"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onRestoreQueue(q.Date, q.DepartmentId, q.DoctorName)}
+                className={`w-10 h-10 flex items-center justify-center rounded-xl border font-bold active:scale-95 transition-all cursor-pointer ${
+                  isFull
+                    ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700'
+                    : 'border-slate-300 bg-white text-slate-700 hover:bg-[#e6f4f1] hover:border-[#0d5c54] hover:text-[#0d5c54]'
+                }`}
+                title="คืนคิว (+1 เคส)"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Progress Bar */}
+          <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden mt-3">
+            <div
+              className={`h-full rounded-full transition-all duration-200 ${
+                isFull ? 'bg-rose-500' : 'bg-[#0d5c54]'
+              }`}
+              style={{ width: `${isFull ? 100 : fillPercent}%` }}
+            />
+          </div>
+
+          {/* Footer Meta Row */}
+          <div className="flex items-center justify-between gap-2 mt-2 text-[11px] font-medium text-slate-600">
+            <span className={isFull ? 'text-rose-700 font-bold' : ''}>
+              {isFull ? `จำกัด ${maxQ} คิว (เต็ม)` : `คงเหลือ ${currentQ} จาก ${maxQ} คิว`}
+            </span>
+            {matchingEvt && (
+              <button
+                type="button"
+                onClick={() => onOpenEventDetail(matchingEvt)}
+                className="text-slate-600 hover:text-[#0d5c54] font-semibold cursor-pointer truncate"
+              >
+                โควตา Walk-in: {maxQ} เคส
+              </button>
+            )}
+          </div>
         </div>
       </div>
     );
   };
 
-  // Helper renderer for Agenda Event Cards
+  // Reusable Normal Unlimited Department Card
+  const renderNormalDeptCard = (deptId: string) => {
+    const dpt = deptMap.get(deptId);
+    if (!dpt) return null;
+    return (
+      <div
+        key={deptId}
+        className="rounded-2xl border border-emerald-200/80 bg-white overflow-hidden"
+      >
+        <div className="bg-emerald-50/80 px-3.5 py-1.5 text-xs font-bold text-emerald-950 truncate">
+          แผนก {dpt.name}
+        </div>
+        <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
+          <div>
+            <div className="text-sm font-bold text-slate-800 leading-tight">เปิดปกติ</div>
+            <div className="text-[11px] text-slate-500">(ไม่ต้องจำกัดคิว)</div>
+          </div>
+          {onOpenQuotaModal && (
+            <button
+              type="button"
+              onClick={() => onOpenQuotaModal(deptId)}
+              className="min-h-[36px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-xs font-bold text-slate-700 flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-slate-500" />
+              <span>จัดการโควตา</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  // Reusable Daily Agenda Card matching the attached mockup
   const renderAgendaCard = (evt: AbsenceRecord) => {
     const dpt = deptMap.get(evt.DepartmentId) || {
       name: evt.DepartmentId,
@@ -402,179 +742,389 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       text: '#334155',
     };
 
-    const specLabel = evt.Specialty && evt.Specialty !== 'ทั่วไป' && evt.Specialty !== '-' ? `-${evt.Specialty}` : '';
+    const specLabel =
+      evt.Specialty && evt.Specialty !== 'ทั่วไป' && evt.Specialty !== '-'
+        ? `-${evt.Specialty}`
+        : '';
     const deptDisplayName = `${dpt.name}${specLabel}`;
+
     const shift = normalizeTimeType(evt);
     const shiftLabel =
       shift === 'out'
-        ? 'นอกเวลา 16:00-20:00'
+        ? '16:00 - 20:00 น.'
         : shift === 'out_weekend'
-        ? 'นอกเวลา ส.-อ. 8:00-12:00'
+        ? '08:00 - 12:00 น.'
         : shift === 'both'
-        ? 'ใน/นอกเวลา 8:00-20:00'
-        : 'ในเวลา 8:00-16:00';
+        ? '08:00 - 20:00 น.'
+        : '08:00 - 16:00 น.';
+
+    const isWalkIn =
+      evt.Reason === 'จำกัดเคส walk-in' ||
+      evt.Reason === 'ระบบโควตา Walk-in' ||
+      Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
+    const isClinicClosed = evt.Reason === 'คลินิกปิดให้บริการ';
+    const isUrgentOrStop =
+      isClinicClosed ||
+      evt.Reason === 'งดรับ walk-in' ||
+      evt.Reason === 'ลาป่วย' ||
+      evt.Reason === 'เหตุสุดวิสัย';
+
+    const doctorTitle = isClinicClosed
+      ? 'คลินิกปิดให้บริการ'
+      : evt.DoctorName && evt.DoctorName.trim() !== '' && evt.DoctorName !== '-'
+      ? evt.DoctorName
+      : `โควตา Walk-in แผนก${dpt.name}`;
+
+    const isFemaleDoc = doctorTitle.startsWith('พญ.') || doctorTitle.startsWith('ทญ.');
 
     return (
       <div
         key={evt.ID}
         onClick={() => onOpenEventDetail(evt)}
-        className="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs relative overflow-hidden cursor-pointer hover:shadow-md hover:border-slate-300 transition-all select-none"
+        className={`rounded-2xl border bg-white p-3.5 shadow-2xs hover:shadow-sm transition-all cursor-pointer flex flex-col justify-between gap-2.5 select-none ${
+          isWalkIn
+            ? 'border-sky-300/90 hover:border-sky-400'
+            : isUrgentOrStop
+            ? 'border-rose-200 hover:border-rose-300'
+            : 'border-slate-200 hover:border-slate-300'
+        }`}
       >
-        <div className="absolute left-0 top-0 bottom-0 w-1.5" style={{ backgroundColor: dpt.color }}></div>
-
-        <div className="pl-1.5 space-y-1.5">
-          <div className="flex items-center justify-between gap-1 flex-wrap">
-            <span
-              className="text-[11px] font-bold px-2 py-0.5 rounded"
-              style={{ backgroundColor: dpt.bg, color: dpt.text }}
+        {/* Top Row: Avatar + Dept/Doctor + Time */}
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 border ${
+                isClinicClosed
+                  ? 'bg-rose-50 border-rose-200 text-rose-600'
+                  : isFemaleDoc
+                  ? 'bg-amber-50 border-amber-200 text-amber-700'
+                  : 'bg-sky-50 border-sky-200 text-sky-700'
+              }`}
             >
-              {deptDisplayName}
+              {isClinicClosed ? (
+                <Building2 className="w-5 h-5" />
+              ) : (
+                <UserRound className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div
+                className="text-xs font-bold truncate"
+                style={{ color: dpt.text }}
+              >
+                {deptDisplayName}
+              </div>
+              <div className="text-sm font-extrabold text-slate-900 truncate leading-snug">
+                {doctorTitle}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 text-[11px] font-medium text-slate-600 bg-slate-100 px-2 py-1 rounded-lg whitespace-nowrap shrink-0 tabular-nums">
+            <Clock className="w-3 h-3 text-slate-400" />
+            <span>{shiftLabel}</span>
+          </div>
+        </div>
+
+        {/* Middle Info Rows */}
+        <div className="space-y-1.5 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-slate-400 font-medium shrink-0">สาเหตุ</span>
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold ${
+                isUrgentOrStop
+                  ? 'bg-rose-600 text-white'
+                  : isWalkIn
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-slate-700 text-white'
+              }`}
+            >
+              {isUrgentOrStop ? (
+                <Ban className="w-3 h-3 shrink-0" />
+              ) : isWalkIn ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3 h-3 shrink-0" />
+              )}
+              <span>{evt.Reason}</span>
             </span>
-            <span className="text-[10px] font-medium text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded flex items-center gap-1">
-              <Clock className="w-3 h-3 text-slate-400" /> {shiftLabel}
-            </span>
+            {Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0) && (
+              <span className="text-[11px] font-bold text-[#0d5c54] tabular-nums">
+                · จำกัด {evt.WalkInQuota} เคส/วัน
+              </span>
+            )}
           </div>
 
-          <div className="font-bold text-slate-800 text-sm leading-tight">
-            {evt.Reason === 'คลินิกปิดให้บริการ'
-              ? evt.Reason
-              : evt.DoctorName && evt.DoctorName.trim() !== '' && evt.DoctorName !== '-'
-              ? evt.DoctorName
-              : `โควตา Walk-in แผนก${dpt.name}`}
-          </div>
-
-          <div className="text-xs text-slate-600 flex items-center gap-1">
-            <AlertCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="text-slate-400">เหตุผล:</span>
-            <span className="font-semibold text-slate-700">{evt.Reason}</span>
-          </div>
-
-          {Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0) && (
-            <div className="text-[11px] font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded-md border border-teal-200 w-fit flex items-center gap-1.5 shadow-2xs">
-              <Users className="w-3.5 h-3.5 text-teal-600 shrink-0" />
-              <span>โควตา Walk-in: {evt.WalkInQuota} เคส</span>
+          {(Number(evt.AffectedPatients) > 0 || (evt.ReplacementDoc && evt.ReplacementDoc !== 'ไม่มี')) && (
+            <div className="text-[11px] text-slate-500 flex items-center gap-2 flex-wrap">
+              {Number(evt.AffectedPatients) > 0 && (
+                <span className="tabular-nums">กระทบ {evt.AffectedPatients} ราย</span>
+              )}
+              {Number(evt.AffectedPatients) > 0 && evt.ReplacementDoc && evt.ReplacementDoc !== 'ไม่มี' && (
+                <span aria-hidden="true">·</span>
+              )}
+              {evt.ReplacementDoc && evt.ReplacementDoc !== 'ไม่มี' && (
+                <span>แพทย์แทน: {evt.ReplacementDoc}</span>
+              )}
             </div>
           )}
 
           {evt.Note && (
-            <div className="text-[11px] text-slate-500 bg-slate-50 p-1.5 rounded border border-slate-100 truncate flex items-center gap-1">
-              <FileText className="w-3 h-3 text-slate-400 shrink-0" />
-              <span className="truncate">{evt.Note}</span>
+            <div className="bg-slate-50 border border-slate-200/80 rounded-xl px-2.5 py-1.5 text-[11px] text-slate-600 flex items-start gap-1.5">
+              <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+              <span className="line-clamp-2 leading-relaxed">{evt.Note}</span>
             </div>
           )}
+        </div>
+
+        {/* Footer Actions: แก้ไข / ตรวจสอบ */}
+        <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+          {onEditEvent && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditEvent(evt);
+              }}
+              className="min-h-[34px] px-3 py-1 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+              <span>แก้ไข</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onOpenEventDetail(evt);
+            }}
+            className={`min-h-[34px] px-3 py-1 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              isWalkIn
+                ? 'border-[#9ed0c6] bg-[#e6f4f1] hover:bg-[#d6ede8] text-[#0d5c54]'
+                : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>ตรวจสอบ</span>
+          </button>
         </div>
       </div>
     );
   };
 
-  return (
-    <div className="flex-1 flex flex-col overflow-hidden w-full h-full bg-slate-50">
-      {/* =========================================================================
-          📱 TABLET & MOBILE VIEW (< lg: 0px - 1023px)
-          Designed specifically to show:
-          1. รายการประจำวัน & โควตาคิวแพทย์ FIRST (by default on mobile & tablet)
-          2. Easy Day-by-Day navigator (< วันก่อน, วันถัดไป >, วันนี้, date picker)
-          3. Quick switcher to full monthly calendar grid whenever needed
-          ========================================================================= */}
-      <div className="flex lg:hidden flex-1 flex-col overflow-hidden w-full h-full bg-slate-50">
-        {/* Top Mobile/Tablet Mode Switcher */}
-        <div className="bg-white border-b border-slate-200 px-3 py-2 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex bg-slate-100 p-1 rounded-xl w-full max-w-lg mx-auto shadow-inner">
-            <button
-              onClick={() => setMobileTab('agenda-quota')}
-              className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobileTab === 'agenda-quota'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <ClipboardList className="w-3.5 h-3.5 text-teal-600" />
-              <span>รายการประจำวัน & โควตา</span>
-              <span
-                className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                  mobileTab === 'agenda-quota'
-                    ? 'bg-teal-100 text-teal-800'
-                    : 'bg-slate-200 text-slate-600'
-                }`}
+  // Reusable Empty State for Daily Agenda
+  const renderEmptyAgenda = () => {
+    const holiday = holidaysByDate.get(selectedDate);
+    return (
+      <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-slate-400 flex flex-col items-center justify-center">
+        {holiday ? (
+          <>
+            <div className="text-3xl mb-2">🎌</div>
+            <p className="text-xs font-bold text-rose-700">วันหยุดนักขัตฤกษ์ (Google Calendar ไทย)</p>
+            <p className="text-sm font-black text-rose-900 mt-1">{holiday.title}</p>
+            <p className="text-[11px] text-slate-500 mt-1 max-w-[260px]">
+              วันหยุดราชการตามปฏิทิน Google Calendar / แผนกเปิดตรวจตามเวรวันหยุด
+            </p>
+          </>
+        ) : (
+          <>
+            <Smile className="w-10 h-10 mb-2 text-slate-300" />
+            <p className="text-sm font-bold text-slate-700">
+              {normalizedQuery
+                ? `ไม่พบรายการที่ตรงกับ "${searchQuery}"`
+                : selectedDeptFilter !== 'all'
+                ? `ไม่มีรายงานแพทย์งดออกตรวจของแผนก ${deptMap.get(selectedDeptFilter)?.name || ''}`
+                : 'คลินิกเปิดทำการตามปกติ'}
+            </p>
+            <p className="text-xs text-slate-500 mt-1">
+              {normalizedQuery
+                ? 'ลองเปลี่ยนคำค้นหา หรือล้างตัวกรองแผนก'
+                : 'ไม่มีรายงานแพทย์งดออกตรวจในวันที่เลือก'}
+            </p>
+            {onOpenAddModal && !normalizedQuery && (
+              <button
+                type="button"
+                onClick={onOpenAddModal}
+                className="mt-4 px-4 py-2 rounded-xl bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
               >
-                {agendaEvents.length}
-              </span>
-            </button>
+                <Plus className="w-4 h-4" />
+                <span>เพิ่มรายการงดตรวจ / จำกัดโควตา</span>
+              </button>
+            )}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="flex-1 flex flex-col overflow-hidden w-full h-full bg-[#f4f7f6]">
+      {/* =========================================================================
+          TOP SUB-TOOLBAR STRIP (Shared across PC, Tablet & Mobile)
+          - Search Box | 7-Day Week Date Scroller | Department Filter
+          ========================================================================= */}
+      <div className="bg-[#f4f7f6] border-b border-slate-200/80 px-3 sm:px-5 py-2 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2.5 shrink-0">
+        {/* Left: Quick Search (Desktop) */}
+        <div className="hidden lg:flex items-center relative w-[270px] xl:w-[290px] shrink-0">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="ค้นหาแพทย์ / แผนก / สาเหตุ..."
+            className="w-full bg-white border border-slate-200 rounded-xl pl-9 pr-8 py-1.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#0d5c54] transition-colors"
+          />
+          {searchQuery && (
             <button
-              onClick={() => setMobileTab('calendar')}
-              className={`flex-1 py-1.5 px-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                mobileTab === 'calendar'
-                  ? 'bg-white text-teal-800 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              type="button"
+              onClick={() => setSearchQuery('')}
+              className="absolute right-2.5 text-slate-400 hover:text-slate-600 cursor-pointer"
+              title="ล้างคำค้นหา"
             >
-              <Calendar className="w-3.5 h-3.5 text-teal-600" />
-              <span>ปฏิทินทั้งเดือน</span>
+              <X className="w-3.5 h-3.5" />
             </button>
-          </div>
+          )}
         </div>
 
-        {/* Selected Date Navigator Bar (Always visible on mobile & tablet for instant day hopping) */}
-        <div className="bg-white border-b border-slate-200 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-1.5">
+        {/* Center: Interactive 7-Day Horizontal Date Strip */}
+        <div className="flex items-center justify-between lg:justify-center gap-1 overflow-x-auto scrollbar-none flex-1 min-w-0 py-0.5">
+          {weekStripDays.map((day) => (
             <button
-              onClick={handlePrevDay}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer"
-              title="วันก่อนหน้า"
+              key={day.dateStr}
+              type="button"
+              onClick={() => onSelectDate(day.dateStr)}
+              className={`min-h-[36px] px-2.5 sm:px-3 py-1 rounded-xl text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer tabular-nums ${
+                day.isSelected
+                  ? 'bg-[#d9ede9] text-[#0d5c54] font-bold border border-[#a9d7cd]'
+                  : 'text-slate-600 hover:bg-white hover:text-slate-900 font-medium border border-transparent'
+              }`}
             >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleNextDay}
-              className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer"
-              title="วันถัดไป"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-            <button
-              onClick={handleTodayClick}
-              className="px-2.5 py-1 text-xs font-bold rounded-lg border border-teal-200 bg-teal-50 text-teal-800 hover:bg-teal-100 active:scale-95 cursor-pointer"
-            >
-              วันนี้
-            </button>
-            <div className="ml-1">
-              <span className="text-xs font-black text-slate-800 block leading-tight">
-                {formatThaiDate(selectedDate)}
+              <span>
+                {day.shortDay} {day.dayNum}
               </span>
-              <span className="text-[10px] text-teal-700 font-semibold block leading-none mt-0.5">
-                {getThaiDayOfWeek(selectedDate)}
-              </span>
+              {day.isSelected && (
+                <span className="ml-1">
+                  {day.shortMonth} {day.buddhistYear}
+                </span>
+              )}
+              {day.isToday && (
+                <span className="ml-1 text-[11px] font-extrabold text-[#0d5c54]">(วันนี้)</span>
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* Right: Department Dropdown Filter (Desktop) */}
+        <div className="hidden lg:flex items-center gap-2 bg-white border border-slate-200 rounded-xl px-3 py-1.5 shrink-0">
+          <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+          <span className="text-xs text-slate-500 font-medium whitespace-nowrap">แผนก:</span>
+          <select
+            value={selectedDeptFilter}
+            onChange={(e) => setSelectedDeptFilter(e.target.value)}
+            className="text-xs font-bold text-slate-800 bg-transparent outline-none cursor-pointer max-w-[175px] truncate"
+          >
+            <option value="all">ทั้งหมด ทุกแผนก</option>
+            {departments.map((d) => (
+              <option key={d.id} value={d.id}>
+                {d.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      </div>
+
+      {/* =========================================================================
+          📱 TABLET & MOBILE VIEW (< lg: 0px - 1023px)
+          Defaults to 'รายการประจำวัน & โควตา' FIRST (matched to mockup cards)
+          ========================================================================= */}
+      <div className="flex lg:hidden flex-1 flex-col overflow-hidden w-full h-full">
+        {/* Mobile/Tablet Tab Switcher + Compact Search/Filter */}
+        <div className="bg-white border-b border-slate-200 px-3 py-2 space-y-2 shrink-0">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex bg-slate-100 p-1 rounded-xl flex-1">
+              <button
+                type="button"
+                onClick={() => setMobileTab('agenda-quota')}
+                className={`flex-1 min-h-[38px] py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  mobileTab === 'agenda-quota'
+                    ? 'bg-white text-[#0d5c54] shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-[#0d5c54]" />
+                <span>รายการประจำวัน &amp; โควตา</span>
+                <span className="text-[11px] font-extrabold text-[#0d5c54] tabular-nums">
+                  ({agendaEvents.length})
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileTab('calendar')}
+                className={`flex-1 min-h-[38px] py-1.5 px-2.5 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
+                  mobileTab === 'calendar'
+                    ? 'bg-white text-[#0d5c54] shadow-2xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <Calendar className="w-3.5 h-3.5 text-[#0d5c54]" />
+                <span>ปฏิทินเลือกวัน</span>
+              </button>
+            </div>
+
+            {/* Quick Native Date Picker & Today button */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div className="relative">
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(e) => {
+                    if (e.target.value) onSelectDate(e.target.value);
+                  }}
+                  className="w-10 h-10 opacity-0 absolute inset-0 cursor-pointer z-10"
+                  title="เลือกวันที่"
+                />
+                <div className="w-10 h-10 rounded-xl border border-slate-200 bg-slate-50 flex items-center justify-center text-[#0d5c54]">
+                  <CalendarDays className="w-4 h-4" />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleTodayClick}
+                className="min-h-[40px] px-2.5 rounded-xl bg-[#e6f4f1] border border-[#b7dfd7] text-[#0d5c54] text-xs font-bold cursor-pointer whitespace-nowrap"
+              >
+                วันนี้
+              </button>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
-            {/* Quick Native Date Picker button */}
-            <div className="relative">
+          {/* Search & Department Filter Row */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
-                type="date"
-                value={selectedDate}
-                onChange={(e) => {
-                  if (e.target.value) {
-                    onSelectDate(e.target.value);
-                    const [y, m] = e.target.value.split('-').map(Number);
-                    setCurrentMonthDate(new Date(y, m - 1, 1));
-                  }
-                }}
-                className="w-8 h-8 opacity-0 absolute inset-0 cursor-pointer z-10"
-                title="เลือกวันที่จากปฏิทินย่อ"
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="ค้นหาชื่อแพทย์ / แผนก..."
+                className="w-full min-h-[38px] bg-slate-50 border border-slate-200 rounded-xl pl-8 pr-7 py-1.5 text-xs font-medium text-slate-800 placeholder:text-slate-400 outline-none focus:border-[#0d5c54]"
               />
-              <div className="p-1.5 rounded-lg border border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100 flex items-center justify-center cursor-pointer">
-                <CalendarDays className="w-4 h-4 text-teal-600" />
-              </div>
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
-            {/* Department Filter */}
-            <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2 py-1">
-              <Filter className="w-3 h-3 text-slate-400 shrink-0" />
+            <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-xl px-2.5 min-h-[38px] shrink-0">
+              <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <select
                 value={selectedDeptFilter}
                 onChange={(e) => setSelectedDeptFilter(e.target.value)}
-                className="text-xs font-semibold bg-transparent text-slate-700 outline-none max-w-[130px] sm:max-w-[160px] truncate cursor-pointer"
+                className="text-xs font-bold bg-transparent text-slate-700 outline-none max-w-[125px] sm:max-w-[165px] truncate cursor-pointer"
               >
                 <option value="all">ทุกแผนก</option>
                 {departments.map((d) => (
@@ -587,275 +1137,114 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
         </div>
 
-        {/* Public Holiday Banner for Selected Date */}
+        {/* Public Holiday Banner */}
         {holidaysByDate.get(selectedDate) && (
-          <div
-            className="bg-rose-50 border-b border-rose-200 px-3 py-1.5 flex items-center justify-center gap-1.5 text-xs text-rose-800 font-bold shrink-0 shadow-2xs"
-            title="วันหยุดนักขัตฤกษ์ตาม Google Calendar ประเทศไทย"
-          >
+          <div className="bg-rose-50 border-b border-rose-200 px-3 py-1.5 flex items-center justify-center gap-1.5 text-xs text-rose-800 font-bold shrink-0">
             <span>🎌</span>
             <span className="truncate">{holidaysByDate.get(selectedDate)!.title}</span>
-            <span className="text-[10px] text-rose-600 font-normal hidden sm:inline">(Google Calendar ไทย)</span>
           </div>
         )}
 
-        {/* TAB 1: AGENDA & QUOTA VIEW (DEFAULT on Tablet & Mobile) */}
+        {/* TAB 1: DAILY AGENDA & QUOTAS FIRST (Default on Mobile & Tablet) */}
         {mobileTab === 'agenda-quota' && (
-          <div className="flex-1 overflow-y-auto p-3 bg-slate-50/70">
-            {/* Tablet Layout (md breakpoint 768px-1023px): Two balanced columns */}
-            {/* Mobile Layout (< 768px): Stacked sections */}
-            <div className="flex flex-col md:flex-row md:items-start gap-4 max-w-5xl mx-auto">
-              {/* Column 1: โควตาคิวแพทย์/หน่วย (Doctor Quotas) */}
-              <div className="w-full md:w-[320px] lg:w-[360px] shrink-0 space-y-2.5">
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-200">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-2.5 h-2.5 rounded-full bg-teal-500"></div>
-                    <h3 className="text-xs font-black text-slate-800 uppercase tracking-wide">
-                      โควตาคิวแพทย์ / หน่วยตรวจ
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4 max-w-5xl mx-auto items-start">
+              {/* Column 1: โควตาคิวแพทย์ / หน่วย */}
+              <div className="md:col-span-5 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                  <div className="flex items-center gap-2">
+                    <BarChart2 className="w-4 h-4 text-[#0d5c54]" />
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      โควตาคิวแพทย์ / หน่วย
                     </h3>
                   </div>
-                  <span className="text-[10px] font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
+                  <span className="text-xs font-bold text-[#0d5c54] tabular-nums">
                     {activeQueues.length} คิว
                   </span>
                 </div>
 
                 {activeQueues.length === 0 ? (
-                  <div className="bg-white rounded-xl border border-slate-200 p-4 text-center text-slate-400">
+                  <div className="bg-slate-50 rounded-xl border border-slate-200/70 p-4 text-center text-slate-500">
                     <Smile className="w-7 h-7 mx-auto mb-1 text-slate-300" />
-                    <p className="text-xs font-bold text-slate-600">ไม่มีรายการจำกัดโควตาในวันนี้</p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">คลินิกและแพทย์ออกตรวจเปิดรับคิวปกติ</p>
+                    <p className="text-xs font-bold text-slate-700">ไม่มีรายการจำกัดโควตาในวันนี้</p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">คลินิกเปิดรับคิว Walk-in ปกติ</p>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-1 gap-2.5">
-                    {activeQueues.map((q) => renderQuotaCard(q, true))}
-                  </div>
+                  <div className="space-y-2.5">{activeQueues.map((q) => renderQuotaCard(q))}</div>
                 )}
 
-                {/* Fallback Tracked Departments Summary */}
-                <div className="pt-1">
-                  <details className="group bg-white rounded-xl border border-slate-200 overflow-hidden shadow-2xs">
-                    <summary className="text-[11px] font-bold text-slate-600 hover:text-slate-800 cursor-pointer list-none flex items-center justify-between p-2.5 bg-slate-50/50 group-open:border-b group-open:border-slate-100">
-                      <span>สถานะแผนกทั่วไป (เปิดปกติ)</span>
-                      <ChevronDown className="w-3.5 h-3.5 group-open:rotate-180 transition-transform text-slate-400" />
+                {normalTrackedDeptIds.length > 0 && (
+                  <details className="group pt-1">
+                    <summary className="text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer py-1.5 flex items-center justify-between list-none">
+                      <span>แผนกที่เปิดปกติ ({normalTrackedDeptIds.length} แผนก)</span>
+                      <ChevronRight className="w-4 h-4 text-slate-400 group-open:rotate-90 transition-transform" />
                     </summary>
-                    <div className="p-2.5 grid grid-cols-2 gap-2 bg-white">
-                      {defaultTrackedDeptIds.map((deptId) => {
-                        if (activeQueues.some((q) => q.DepartmentId === deptId)) return null;
-                        const dpt = deptMap.get(deptId);
-                        if (!dpt) return null;
-                        return (
-                          <div
-                            key={deptId}
-                            className="bg-slate-50 p-2 rounded-lg border border-slate-100 text-center text-[10px]"
-                          >
-                            <div className="font-bold truncate" style={{ color: dpt.text }}>
-                              {dpt.name}
-                            </div>
-                            <div className="text-emerald-700 font-bold mt-0.5">เปิดปกติ</div>
-                            <div className="text-[9px] text-slate-400">โควตา: ไม่จำกัด</div>
-                          </div>
-                        );
-                      })}
+                    <div className="space-y-2 pt-2">
+                      {normalTrackedDeptIds.map((deptId) => renderNormalDeptCard(deptId))}
                     </div>
                   </details>
-                </div>
+                )}
               </div>
 
-              {/* Column 2: รายการแพทย์งดออกตรวจประจำวัน (Daily Absence Agenda) */}
-              <div className="w-full flex-1 space-y-2.5">
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-200">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-2.5 h-2.5 rounded-full bg-rose-500"></div>
-                    <h3 className="text-xs font-black text-slate-800 uppercase tracking-wide">
-                      รายการแพทย์งดออกตรวจประจำวัน
-                    </h3>
+              {/* Column 2: รายการประจำวัน */}
+              <div className="md:col-span-7 bg-white rounded-2xl border border-slate-200/90 p-3.5 shadow-2xs space-y-3">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <CalendarDays className="w-4 h-4 text-[#0d5c54] shrink-0" />
+                      <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                        รายการประจำวัน ({formatThaiDate(selectedDate)})
+                      </h3>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      {getThaiDayOfWeek(selectedDate)} · {agendaEvents.length} รายการ
+                    </p>
                   </div>
-                  <span className="text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-md">
-                    {agendaEvents.length} รายการ
-                  </span>
+
+                  {onOpenAddModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenAddModal}
+                      className="min-h-[38px] px-3 py-1.5 rounded-xl bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>เพิ่มรายการประจำวัน</span>
+                    </button>
+                  )}
                 </div>
 
                 {agendaEvents.length === 0 ? (
-                  <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-slate-400 shadow-2xs">
-                    {holidaysByDate.get(selectedDate) ? (
-                      <>
-                        <div className="text-3xl mb-2">🎌</div>
-                        <p className="text-xs font-bold text-rose-700">
-                          วันหยุดนักขัตฤกษ์ (Google Calendar ไทย)
-                        </p>
-                        <p className="text-sm font-black text-rose-900 mt-1">
-                          {holidaysByDate.get(selectedDate)!.title}
-                        </p>
-                        <p className="text-[11px] text-slate-500 mt-1 max-w-[260px] mx-auto">
-                          วันหยุดราชการตามปฏิทิน Google Calendar / แผนกเปิดตรวจตามเวรวันหยุด
-                        </p>
-                      </>
-                    ) : (
-                      <>
-                        <Smile className="w-10 h-10 mb-2 text-slate-300 mx-auto" />
-                        <p className="text-xs font-bold text-slate-600">
-                          {selectedDeptFilter !== 'all'
-                            ? `ไม่มีรายงานแพทย์งดออกตรวจของแผนก ${deptMap.get(selectedDeptFilter)?.name || ''}`
-                            : 'คลินิกเปิดทำการตามปกติ'}
-                        </p>
-                        <p className="text-[11px] text-slate-400 mt-0.5">
-                          {selectedDeptFilter !== 'all'
-                            ? 'ในวันที่เลือกนี้เปิดให้บริการตามปกติ'
-                            : 'ไม่มีรายงานแพทย์งดออกตรวจในวันนี้'}
-                        </p>
-                      </>
-                    )}
-                  </div>
+                  renderEmptyAgenda()
                 ) : (
-                  <div className="space-y-2.5">
-                    {agendaEvents.map((evt) => renderAgendaCard(evt))}
-                  </div>
+                  <div className="space-y-3">{agendaEvents.map((evt) => renderAgendaCard(evt))}</div>
                 )}
               </div>
             </div>
           </div>
         )}
 
-        {/* TAB 2: FULL MONTH CALENDAR GRID (For Mobile/Tablet) */}
+        {/* TAB 2: FULL MONTH CALENDAR PICKER (Mobile & Tablet) */}
         {mobileTab === 'calendar' && (
-          <div className="flex-1 p-2 sm:p-3 overflow-y-auto flex flex-col">
-            <div className="bg-white rounded-xl shadow-xs border border-slate-200 p-2.5 sm:p-3 flex flex-col flex-1">
-              {/* Calendar Toolbar */}
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <div className="flex items-center gap-1.5">
-                  <button
-                    onClick={handlePrevMonth}
-                    className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer"
-                    title="เดือนก่อนหน้า"
-                  >
-                    <ChevronLeft className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={handleNextMonth}
-                    className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 active:scale-95 cursor-pointer"
-                    title="เดือนถัดไป"
-                  >
-                    <ChevronRight className="w-4 h-4" />
-                  </button>
-                  <button
-                    onClick={handleTodayClick}
-                    className="px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                  >
-                    วันนี้
-                  </button>
-                </div>
+          <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+            <div className="max-w-lg mx-auto space-y-3">
+              {renderCalendarCard(false)}
 
-                <h2 className="text-sm sm:text-base font-black text-slate-800 tracking-tight text-center">
-                  {monthNamesThai[month]} {year + 543}
-                </h2>
-              </div>
-
-              {/* Day of Week Headers */}
-              <div className="grid grid-cols-7 gap-1 text-center font-bold text-[11px] text-slate-500 py-1 border-b border-slate-100 shrink-0">
-                <div className="text-rose-500">อา.</div>
-                <div>จ.</div>
-                <div>อ.</div>
-                <div>พ.</div>
-                <div>พฤ.</div>
-                <div>ศ.</div>
-                <div className="text-indigo-500">ส.</div>
-              </div>
-
-              {/* Monthly Days Grid */}
-              <div className="grid grid-cols-7 gap-1 flex-1 py-1">
-                {calendarDays.map((cell) => {
-                  const dayEvents = eventsByDate.get(cell.dateStr) || [];
-                  const holiday = holidaysByDate.get(cell.dateStr);
-                  const isSelected = cell.dateStr === selectedDate;
-                  const isToday = cell.dateStr === operationalToday;
-
-                  return (
-                    <div
-                      key={cell.dateStr}
-                      onClick={() => {
-                        onSelectDate(cell.dateStr);
-                      }}
-                      className={`min-h-[56px] sm:min-h-[70px] p-1 rounded-lg border transition-all cursor-pointer flex flex-col justify-between overflow-hidden ${
-                        isSelected
-                          ? 'border-teal-500 bg-teal-50/50 ring-2 ring-teal-200'
-                          : holiday
-                          ? 'border-rose-200 bg-rose-50/30 hover:bg-rose-50/60'
-                          : cell.isCurrentMonth
-                          ? 'border-slate-150 bg-white hover:bg-slate-50'
-                          : 'border-slate-100 bg-slate-50/50 text-slate-300'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between leading-none">
-                        <span
-                          className={`text-xs font-black rounded-full w-5 h-5 flex items-center justify-center ${
-                            isToday
-                              ? 'bg-teal-600 text-white'
-                              : isSelected
-                              ? 'bg-teal-100 text-teal-800 font-black'
-                              : holiday
-                              ? 'text-rose-600 font-black'
-                              : cell.isSun
-                              ? 'text-rose-500'
-                              : cell.isSat
-                              ? 'text-indigo-500'
-                              : cell.isCurrentMonth
-                              ? 'text-slate-700'
-                              : 'text-slate-300'
-                          }`}
-                        >
-                          {cell.dayNumber}
-                        </span>
-
-                        {holiday && (
-                          <span className="text-[10px]" title={holiday.title}>
-                            🎌
-                          </span>
-                        )}
-                      </div>
-
-                      {/* Day Badges count */}
-                      <div className="mt-1 space-y-0.5 overflow-hidden">
-                        {dayEvents.slice(0, 1).map((evt) => {
-                          const dpt = deptMap.get(evt.DepartmentId) || { bg: '#f1f5f9', text: '#334155' };
-                          const hasDoc = evt.DoctorName && evt.DoctorName !== '-';
-                          const label = hasDoc ? evt.DoctorName : evt.Reason;
-                          return (
-                            <div
-                              key={evt.ID}
-                              className="text-[9px] font-bold px-1 py-0.2 rounded truncate"
-                              style={{ backgroundColor: dpt.bg, color: dpt.text }}
-                            >
-                              {label}
-                            </div>
-                          );
-                        })}
-                        {dayEvents.length > 1 && (
-                          <div className="text-[8px] text-slate-500 font-bold leading-none pl-0.5">
-                            +{dayEvents.length - 1} รายการ
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {/* Bottom Docked Quick Action for Selected Date */}
-              <div className="mt-2 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 bg-teal-50/50 p-2 rounded-xl border border-teal-100">
-                <div className="truncate">
-                  <span className="text-xs font-black text-slate-800 block truncate">
-                    {formatThaiDate(selectedDate)}
-                  </span>
-                  <span className="text-[10px] text-teal-700 font-bold">
-                    {agendaEvents.length} รายการงด · {activeQueues.length} โควตา
-                  </span>
+              <div className="bg-white rounded-2xl border border-slate-200 p-3 flex items-center justify-between gap-3 shadow-2xs">
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-slate-900 truncate">
+                    {formatThaiDate(selectedDate)} ({getThaiDayOfWeek(selectedDate)})
+                  </div>
+                  <div className="text-[11px] text-[#0d5c54] font-semibold tabular-nums mt-0.5">
+                    {agendaEvents.length} รายการงดตรวจ · {activeQueues.length} โควตาคิว
+                  </div>
                 </div>
                 <button
+                  type="button"
                   onClick={() => setMobileTab('agenda-quota')}
-                  className="px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer active:scale-95 transition-all shrink-0 flex items-center gap-1"
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span>ดูรายการวันนี้</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <ChevronRight className="w-4 h-4" />
                 </button>
               </div>
             </div>
@@ -864,402 +1253,197 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       </div>
 
       {/* =========================================================================
-          🖥️ DESKTOP / PC VIEW (>= lg: 1024px and wider)
-          100% UNCHANGED AND IDENTICAL to the original PC design.
-          Preserves the exact 3-column layout:
-          Left (โควตาคิวแพทย์ 200px) + Center (ปฏิทิน 1 เดือน) + Right (รายการประจำวัน 340px)
+          🖥️ DESKTOP / PC VIEW (>= lg: 1024px+)
+          Matches the attached 3-column layout mockup:
+          1. Left: ปฏิทินเลือกวัน (mini-calendar) + Quick Links
+          2. Center: โควตาคิวแพทย์ / หน่วย (active quotas + normal depts)
+          3. Right: รายการประจำวัน (search, + เพิ่มรายการประจำวัน, 2-col card grid)
           ========================================================================= */}
-      <div className="hidden lg:flex flex-1 overflow-hidden w-full h-full bg-slate-50">
-        {/* 1. LEFT SIDEBAR: QUEUE COUNTERS */}
-        <div className="w-[200px] border-r border-slate-200 bg-white flex flex-col shrink-0 z-10 shadow-xs overflow-y-auto p-3">
-          <div className="text-center pb-2.5 mb-2.5 border-b border-slate-100">
-            <div className="text-xs font-bold text-slate-700 uppercase tracking-wider">โควตาคิวแพทย์/หน่วย</div>
-            <div className="text-[10px] text-teal-700 font-semibold mt-0.5">{formatThaiDate(selectedDate)}</div>
-            {holidaysByDate.get(selectedDate) && (
-              <div
-                className="text-[10px] bg-rose-50 text-rose-700 font-bold px-2 py-0.5 rounded border border-rose-200 mt-1 inline-block text-center max-w-full truncate shadow-2xs"
-                title={`วันหยุดนักขัตฤกษ์ตาม Google Calendar: ${holidaysByDate.get(selectedDate)!.title}`}
+      <div className="hidden lg:flex flex-1 overflow-hidden w-full h-full p-4 gap-4">
+        {/* COLUMN 1: LEFT MINI CALENDAR + QUICK LINKS */}
+        <aside className="w-[270px] xl:w-[290px] shrink-0 flex flex-col gap-3 overflow-y-auto pr-0.5">
+          {renderCalendarCard(true)}
+
+          {/* Quick Navigation Card below Calendar */}
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-2 space-y-1 shadow-2xs">
+            <button
+              type="button"
+              onClick={() =>
+                authPin === '4217' && onSelectView
+                  ? onSelectView('admin-settings')
+                  : onOpenGoogleModal?.()
+              }
+              className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
+            >
+              <span className="flex items-center gap-2.5">
+                <Settings className="w-4 h-4 text-slate-400" />
+                <span>{authPin === '4217' ? 'ตั้งค่าระบบแอดมิน' : 'ตั้งค่าคลาวด์ & Sheets'}</span>
+              </span>
+              <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
+            </button>
+
+            {onSelectView && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onSelectView('list')}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <List className="w-4 h-4 text-slate-400" />
+                    <span>รายการทั้งหมด</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectView('dashboard')}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <BarChart2 className="w-4 h-4 text-slate-400" />
+                    <span>แดชบอร์ดสรุปผล</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => onSelectView('walkin-counter')}
+                  className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ClipboardList className="w-4 h-4 text-slate-400" />
+                    <span>นับ walk-in ประจำวัน</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
+                </button>
+              </>
+            )}
+
+            {onShareLink && (
+              <button
+                type="button"
+                onClick={onShareLink}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
               >
-                🎌 {holidaysByDate.get(selectedDate)!.title}
+                <span className="flex items-center gap-2.5">
+                  <Share2 className="w-4 h-4 text-slate-400" />
+                  <span>คัดลอกลิงก์ซิงค์เครื่องอื่น</span>
+                </span>
+                <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
+              </button>
+            )}
+          </div>
+        </aside>
+
+        {/* COLUMN 2: CENTER QUOTA COUNTERS */}
+        <section className="w-[330px] xl:w-[375px] shrink-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <BarChart2 className="w-4 h-4 text-[#0d5c54] shrink-0" />
+              <h2 className="text-sm font-extrabold text-slate-900 truncate">
+                โควตาคิวแพทย์ / หน่วย {selectedDate === operationalToday ? '(วันนี้)' : ''}
+              </h2>
+            </div>
+            <span className="text-xs font-bold text-[#0d5c54] tabular-nums shrink-0">
+              {activeQueues.length} คิว
+            </span>
+          </div>
+
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+            {activeQueues.length === 0 && (
+              <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-4 text-center">
+                <Smile className="w-7 h-7 mx-auto mb-1 text-slate-300" />
+                <p className="text-xs font-bold text-slate-700">ไม่มีรายการจำกัดโควตาในวันนี้</p>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  ทุกแผนกเปิดรับผู้ป่วย Walk-in ตามปกติ
+                </p>
+              </div>
+            )}
+
+            {activeQueues.map((q) => renderQuotaCard(q))}
+
+            {normalTrackedDeptIds.length > 0 && (
+              <div className="pt-1 space-y-2.5">
+                {normalTrackedDeptIds.map((deptId) => renderNormalDeptCard(deptId))}
               </div>
             )}
           </div>
+        </section>
 
-          <div className="space-y-3 flex flex-col items-center w-full">
-            {activeQueues.map((q) => {
-              const dpt = deptMap.get(q.DepartmentId) || {
-                name: q.DepartmentId,
-                color: '#0d9488',
-                bg: '#f0fdfa',
-                text: '#0f766e',
-              };
-              const currentQ = q.CurrentQuota;
-              const docLabel =
-                q.DoctorName && q.DoctorName.trim() !== '' && q.DoctorName !== '-'
-                  ? q.DoctorName
-                  : `ระดับแผนก (${dpt.name})`;
-
-              const matchingEvt = events.find((e) => {
-                const inRange = e.DateStart <= q.Date && (e.DateEnd || e.DateStart) >= q.Date;
-                const sameDept = e.DepartmentId === q.DepartmentId;
-                const sameDoc =
-                  !q.DoctorName ||
-                  q.DoctorName === '-' ||
-                  normalizeDoctorName(e.DoctorName) === normalizeDoctorName(q.DoctorName);
-                return inRange && sameDept && sameDoc;
-              });
-
-              const deptDisplayLabel =
-                matchingEvt?.Specialty && matchingEvt.Specialty !== 'ทั่วไป'
-                  ? `${dpt.name}-${matchingEvt.Specialty}`
-                  : dpt.name;
-
-              return (
-                <div
-                  key={q.KeyDateDeptDoc}
-                  className="w-full border border-teal-200 bg-gradient-to-b from-teal-50/50 to-white shadow-2xs rounded-xl p-2.5 flex flex-col items-center justify-between text-center select-none hover:border-teal-400 hover:shadow-xs transition-all relative group"
-                >
-                  <div
-                    onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-                    className="text-[11px] font-bold w-full py-0.5 rounded px-2 truncate text-center cursor-pointer hover:opacity-90 shadow-2xs mb-1"
-                    style={{ backgroundColor: dpt.bg, color: dpt.text }}
-                    title={matchingEvt ? 'คลิกดูรายละเอียดรายการ' : deptDisplayLabel}
-                  >
-                    {deptDisplayLabel}
-                  </div>
-
-                  <div
-                    onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-                    className="text-[11px] text-slate-700 font-semibold truncate max-w-full my-0.5 cursor-pointer hover:text-teal-700"
-                    title={`${docLabel} ${matchingEvt ? '(คลิกดูรายละเอียด)' : ''}`}
-                  >
-                    {docLabel}
-                  </div>
-
-                  <div className="flex items-center justify-center gap-2.5 my-1.5">
-                    <button
-                      onClick={() => onDeductQueue(q.Date, q.DepartmentId, q.DoctorName)}
-                      className={`text-3xl font-black tracking-tight leading-none transition-transform active:scale-95 cursor-pointer ${
-                        currentQ === 0 ? 'text-rose-500' : 'text-teal-700 hover:text-teal-800'
-                      }`}
-                      title="คลิกเพื่อตัดหักยอดคิว (-1)"
-                    >
-                      {currentQ}
-                    </button>
-                    <button
-                      onClick={() => onRestoreQueue(q.Date, q.DepartmentId, q.DoctorName)}
-                      className="w-6 h-6 flex items-center justify-center bg-white border border-teal-200 text-teal-700 hover:bg-teal-50 rounded-md hover:border-teal-300 font-bold active:scale-95 shadow-2xs cursor-pointer transition-all"
-                      title="คืนคิว (+1)"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-
-                  <div className="w-full flex items-center justify-center pt-1 border-t border-teal-100/60 mt-1">
-                    <span className="text-[10px] font-bold text-teal-800 bg-teal-100/70 px-2.5 py-0.5 rounded-full">
-                      จำกัด: {q.MaxQuota} คิว
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-
-            {defaultTrackedDeptIds.map((deptId) => {
-              if (activeQueues.some((q) => q.DepartmentId === deptId)) return null;
-              const dpt = deptMap.get(deptId);
-              if (!dpt) return null;
-
-              return (
-                <div
-                  key={deptId}
-                  className="w-full border border-slate-200 bg-white shadow-2xs rounded-xl p-2.5 flex flex-col items-center justify-between text-center select-none hover:border-slate-300 transition-all"
-                >
-                  <div
-                    className="text-[11px] font-bold w-full py-0.5 rounded px-1 truncate"
-                    style={{ backgroundColor: dpt.bg, color: dpt.text }}
-                  >
-                    {dpt.name}
-                  </div>
-                  <div className="text-xs font-bold text-emerald-700 my-2 py-0.5 px-2 bg-emerald-50 rounded-full border border-emerald-100">
-                    เปิดปกติ
-                  </div>
-                  <div className="text-[9px] text-slate-400">โควตา: ไม่จำกัด</div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 2. CENTER: MONTHLY CALENDAR GRID */}
-        <div className="flex-1 h-full p-2 md:p-3 overflow-hidden flex flex-col">
-          <div className="bg-white rounded-xl shadow-xs border border-slate-200 flex-1 p-3 flex flex-col overflow-hidden">
-            {/* Calendar Toolbar */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2 mb-3 shrink-0">
-              {/* Left: Month Navigation */}
-              <div className="flex items-center gap-2 justify-start">
-                <button
-                  onClick={handlePrevMonth}
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
-                  title="เดือนก่อนหน้า"
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={handleNextMonth}
-                  className="p-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors cursor-pointer"
-                  title="เดือนถัดไป"
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </button>
-                <button
-                  onClick={handleTodayClick}
-                  className="px-2.5 py-1 text-xs font-bold rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                >
-                  วันนี้
-                </button>
+        {/* COLUMN 3: RIGHT DAILY AGENDA PANEL */}
+        <section className="flex-1 min-w-0 bg-white rounded-2xl border border-slate-200/90 shadow-2xs flex flex-col overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-100 space-y-2.5 shrink-0">
+            {/* Title & Holiday Notice */}
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <CalendarDays className="w-4 h-4 text-[#0d5c54] shrink-0" />
+                <h2 className="text-base font-extrabold text-slate-900 truncate">
+                  รายการประจำวัน ({formatThaiDate(selectedDate)})
+                </h2>
+                <span className="text-xs text-slate-500 font-medium whitespace-nowrap">
+                  · {getThaiDayOfWeek(selectedDate)} · {agendaEvents.length} รายการ
+                </span>
               </div>
 
-              {/* Center: Month Name + Google Calendar Badge */}
-              <div className="flex items-center justify-center">
-                <div className="flex items-center gap-2">
-                  <h2 className="text-base md:text-lg font-black text-slate-800 tracking-tight">
-                    {monthNamesThai[month]} {year + 543}
-                  </h2>
-                  <span
-                    className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-full flex items-center gap-1 shadow-2xs"
-                    title="ข้อมูลวันหยุดนักขัตฤกษ์อ้างอิงตาม Google Calendar ประเทศไทย"
-                  >
-                    <span>🎌</span>
-                    <span className="hidden xl:inline">วันหยุดตาม</span> Google Calendar
+              {holidaysByDate.get(selectedDate) && (
+                <div className="bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold px-2.5 py-1 rounded-lg flex items-center gap-1.5">
+                  <span>🎌</span>
+                  <span className="truncate max-w-[240px]">
+                    {holidaysByDate.get(selectedDate)!.title}
                   </span>
                 </div>
-              </div>
+              )}
+            </div>
 
-              {/* Right: Department Filter */}
-              <div className="flex items-center justify-end">
-                <div className="flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5">
-                  <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="text-xs text-slate-500 font-semibold whitespace-nowrap">แผนก:</span>
-                  <select
-                    value={selectedDeptFilter}
-                    onChange={(e) => setSelectedDeptFilter(e.target.value)}
-                    className="text-xs font-bold text-slate-700 bg-transparent border-none outline-none cursor-pointer max-w-[150px] truncate"
+            {/* Search Input + Primary Add Daily Entry CTA */}
+            <div className="flex items-center gap-2.5">
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="ค้นหาชื่อแพทย์ / แผนก / สาเหตุ..."
+                  className="w-full bg-slate-50 border border-slate-200 rounded-xl pl-9 pr-8 py-2 text-xs font-medium text-slate-800 placeholder:text-slate-400 outline-none focus:bg-white focus:border-[#0d5c54] transition-colors"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
                   >
-                    <option value="all">ทั้งหมด ทุกแผนก</option>
-                    {departments.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-            </div>
-
-            {/* Weekday Column Headers */}
-            <div className="grid grid-cols-7 gap-1.5 text-center font-bold text-xs text-slate-500 py-1.5 border-b border-slate-100 shrink-0">
-              <div className="text-rose-500">อา.</div>
-              <div>จ.</div>
-              <div>อ.</div>
-              <div>พ.</div>
-              <div>พฤ.</div>
-              <div>ศ.</div>
-              <div className="text-indigo-500">ส.</div>
-            </div>
-
-            {/* Days Grid */}
-            <div className="grid grid-cols-7 gap-1.5 flex-1 overflow-y-auto py-1">
-              {calendarDays.map((cell) => {
-                const dayEvents = eventsByDate.get(cell.dateStr) || [];
-                const holiday = holidaysByDate.get(cell.dateStr);
-                const isSelected = cell.dateStr === selectedDate;
-                const isToday = cell.dateStr === operationalToday;
-
-                return (
-                  <div
-                    key={cell.dateStr}
-                    onClick={() => onSelectDate(cell.dateStr)}
-                    className={`min-h-[70px] p-1.5 rounded-lg border transition-all cursor-pointer flex flex-col justify-between overflow-hidden ${
-                      isSelected
-                        ? 'border-teal-500 bg-teal-50/40 ring-2 ring-teal-200'
-                        : holiday
-                        ? 'border-rose-200 bg-rose-50/40 hover:bg-rose-50/70 shadow-2xs'
-                        : cell.isCurrentMonth
-                        ? 'border-slate-200 bg-white hover:border-teal-300'
-                        : 'border-slate-100 bg-slate-50/40 text-slate-300'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between leading-none">
-                      <span
-                        className={`text-xs font-bold rounded-full w-5 h-5 flex items-center justify-center ${
-                          isToday
-                            ? 'bg-teal-600 text-white'
-                            : isSelected
-                            ? 'bg-teal-100 text-teal-800'
-                            : holiday
-                            ? 'text-rose-700 font-black'
-                            : cell.isSun
-                            ? 'text-rose-500'
-                            : cell.isSat
-                            ? 'text-indigo-500'
-                            : cell.isCurrentMonth
-                            ? 'text-slate-700'
-                            : 'text-slate-300'
-                        }`}
-                      >
-                        {cell.dayNumber}
-                      </span>
-
-                      {/* Public Holiday Indicator */}
-                      {holiday && (
-                        <span
-                          className="text-[9px] font-bold text-rose-700 bg-rose-100/90 border border-rose-200/80 px-1 py-0.5 rounded truncate max-w-[95px] flex items-center gap-0.5 shadow-2xs"
-                          title={`วันหยุดตาม Google Calendar: ${holiday.title}`}
-                        >
-                          <span className="shrink-0">🎌</span>
-                          <span className="truncate">{holiday.title}</span>
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Badges for events on this day */}
-                    <div className="space-y-1 mt-1 overflow-hidden flex-1">
-                      {dayEvents
-                        .slice()
-                        .sort((a, b) => {
-                          const aWalk =
-                            a.Reason === 'จำกัดเคส walk-in' ||
-                            a.Reason === 'ระบบโควตา Walk-in' ||
-                            Boolean(a.WalkInQuota && Number(a.WalkInQuota) > 0);
-                          const bWalk =
-                            b.Reason === 'จำกัดเคส walk-in' ||
-                            b.Reason === 'ระบบโควตา Walk-in' ||
-                            Boolean(b.WalkInQuota && Number(b.WalkInQuota) > 0);
-                          if (aWalk && !bWalk) return -1;
-                          if (!aWalk && bWalk) return 1;
-                          return 0;
-                        })
-                        .slice(0, 3)
-                        .map((evt) => {
-                          const dpt = deptMap.get(evt.DepartmentId) || {
-                            name: evt.DepartmentId,
-                            bg: '#f1f5f9',
-                            text: '#334155',
-                          };
-                          const hasDoc = evt.DoctorName && evt.DoctorName.trim() !== '' && evt.DoctorName !== '-';
-                          const isWalkIn =
-                            evt.Reason === 'จำกัดเคส walk-in' ||
-                            evt.Reason === 'ระบบโควตา Walk-in' ||
-                            Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
-                          const label =
-                            evt.Reason === 'คลินิกปิดให้บริการ'
-                              ? `[ปิด] ${dpt.name}`
-                              : isWalkIn
-                              ? `[Q] ${hasDoc ? evt.DoctorName : dpt.name}`
-                              : hasDoc
-                              ? evt.DoctorName
-                              : dpt.name;
-
-                          return (
-                            <div
-                              key={evt.ID}
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                onOpenEventDetail(evt);
-                              }}
-                              className="text-[10px] font-semibold px-1 py-0.5 rounded truncate transition-opacity hover:opacity-80"
-                              style={{ backgroundColor: dpt.bg, color: dpt.text }}
-                              title={`${dpt.name}: ${label} (${evt.Reason})`}
-                            >
-                              {label}
-                            </div>
-                          );
-                        })}
-                      {dayEvents.length > 3 && (
-                        <div className="text-[9px] text-slate-500 font-bold pl-0.5">
-                          +{dayEvents.length - 3} รายการ
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-
-        {/* 3. RIGHT SIDEBAR: AGENDA OF SELECTED DATE */}
-        <div className="w-[340px] bg-white border-l border-slate-200 flex flex-col shrink-0 h-full shadow-xs z-10">
-          <div className="bg-slate-50 border-b border-slate-100 p-3 text-center">
-            <h3 className="text-xs font-bold text-slate-700 flex items-center justify-center gap-1 uppercase tracking-wider">
-              <CalendarDays className="w-3.5 h-3.5 text-teal-600" /> รายการประจำวัน
-            </h3>
-            <div className="text-teal-800 font-bold text-xs bg-teal-50 px-3 py-1 rounded-full mt-1.5 border border-teal-100 inline-block">
-              {formatThaiDate(selectedDate)}
-            </div>
-            {holidaysByDate.get(selectedDate) && (
-              <div
-                className="mt-2 flex items-center justify-center gap-1.5 bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold px-3 py-1.5 rounded-lg shadow-2xs"
-                title="วันหยุดนักขัตฤกษ์ตาม Google Calendar ประเทศไทย"
-              >
-                <span>🎌</span>
-                <span className="truncate">{holidaysByDate.get(selectedDate)!.title}</span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-50/50">
-            {selectedDeptFilter !== 'all' && (
-              <div className="flex items-center justify-between bg-teal-50 border border-teal-200 px-2.5 py-1.5 rounded-lg text-xs font-bold text-teal-800 mb-2">
-                <span className="flex items-center gap-1 truncate">
-                  <Filter className="w-3 h-3 text-teal-600 shrink-0" />
-                  <span className="truncate">เฉพาะ: {deptMap.get(selectedDeptFilter)?.name || selectedDeptFilter}</span>
-                </span>
-                <button
-                  onClick={() => setSelectedDeptFilter('all')}
-                  className="text-[10px] text-rose-600 hover:text-rose-700 underline font-bold shrink-0 ml-1 cursor-pointer"
-                >
-                  ดูทั้งหมด
-                </button>
-              </div>
-            )}
-
-            {agendaEvents.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-slate-400 p-4 text-center mt-12">
-                {holidaysByDate.get(selectedDate) ? (
-                  <>
-                    <div className="text-3xl mb-2">🎌</div>
-                    <p className="text-xs font-bold text-rose-700">
-                      วันหยุดนักขัตฤกษ์ (Google Calendar ไทย)
-                    </p>
-                    <p className="text-sm font-black text-rose-900 mt-1">
-                      {holidaysByDate.get(selectedDate)!.title}
-                    </p>
-                    <p className="text-[11px] text-slate-500 mt-1 max-w-[220px]">
-                      วันหยุดราชการตามปฏิทิน Google Calendar / แผนกเปิดตรวจตามเวรวันหยุด
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <Smile className="w-10 h-10 mb-2 text-slate-300" />
-                    <p className="text-xs font-bold text-slate-600">
-                      {selectedDeptFilter !== 'all'
-                        ? `ไม่มีรายงานแพทย์งดออกตรวจของแผนก ${deptMap.get(selectedDeptFilter)?.name || ''}`
-                        : 'คลินิกเปิดทำการตามปกติ'}
-                    </p>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
-                      {selectedDeptFilter !== 'all'
-                        ? 'ในวันที่เลือกนี้เปิดให้บริการตามปกติ'
-                        : 'ไม่มีรายงานแพทย์งดออกตรวจในวันนี้'}
-                    </p>
-                  </>
+                    <X className="w-3.5 h-3.5" />
+                  </button>
                 )}
               </div>
+
+              {onOpenAddModal && (
+                <button
+                  type="button"
+                  onClick={onOpenAddModal}
+                  className="px-4 py-2 rounded-xl bg-[#0d5c54] hover:bg-[#094740] text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer shadow-2xs active:scale-[0.98] transition-all"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>เพิ่มรายการประจำวัน</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Scrollable Cards Grid */}
+          <div className="flex-1 overflow-y-auto p-4 bg-slate-50/40">
+            {agendaEvents.length === 0 ? (
+              renderEmptyAgenda()
             ) : (
-              agendaEvents.map((evt) => renderAgendaCard(evt))
+              <div className="grid grid-cols-1 xl:grid-cols-2 gap-3">
+                {agendaEvents.map((evt) => renderAgendaCard(evt))}
+              </div>
             )}
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

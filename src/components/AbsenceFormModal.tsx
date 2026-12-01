@@ -19,6 +19,7 @@ interface AbsenceFormModalProps {
   onSave: (record: AbsenceRecord) => void;
   onDelete?: (id: string) => void;
   initialData?: AbsenceRecord | null;
+  presetOptions?: { departmentId?: string; reason?: string } | null;
   departments: Department[];
   reasons: string[];
   selectedDate: string;
@@ -31,6 +32,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   onSave,
   onDelete,
   initialData,
+  presetOptions,
   departments,
   reasons,
   selectedDate,
@@ -108,8 +110,8 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setNotificationStatus(initialData.NotificationStatus || 'โทรแจ้งสำเร็จทั้งหมด');
       setNote(initialData.Note || '');
     } else {
-      setDeptId(departments[0]?.id || 'internal');
-      setReason(reasons[0] || 'ลาพักผ่อนส่วนตัว');
+      setDeptId(presetOptions?.departmentId || departments[0]?.id || 'internal');
+      setReason(presetOptions?.reason || reasons[0] || 'ลาพักผ่อนส่วนตัว');
       setPrefix('นพ.');
       setDoctorName('');
       setSpecialty('ทั่วไป');
@@ -126,7 +128,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setNotificationStatus('โทรแจ้งสำเร็จทั้งหมด');
       setNote('');
     }
-  }, [initialData, isOpen, selectedDate, departments, reasons]);
+  }, [initialData, presetOptions, isOpen, selectedDate, departments, reasons]);
 
   if (!isOpen) return null;
 
