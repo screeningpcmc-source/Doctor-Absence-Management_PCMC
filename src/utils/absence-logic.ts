@@ -134,6 +134,38 @@ export function matchesTimeFilter(evt: Partial<AbsenceRecord>, filter: TimeShift
 }
 
 /**
+ * Determine the default time-shift filter from current Bangkok date/time & holidays:
+ * - Saturday, Sunday, or Public/Hospital Holiday -> 'out_weekend'
+ * - Weekday Mon-Fri from 16:00 onwards -> 'out'
+ * - Weekday Mon-Fri before 16:00 (e.g., 08:01) -> 'in'
+ */
+export function getDefaultTimeShiftFilter(
+  nowMs: number = Date.now(),
+  holidays: ReadonlyArray<{ start: string }> = []
+): TimeShiftFilter {
+  const bangkokDate = new Date(nowMs + 7 * 60 * 60 * 1000);
+  const year = bangkokDate.getUTCFullYear();
+  const month = String(bangkokDate.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(bangkokDate.getUTCDate()).padStart(2, '0');
+  const todayStr = `${year}-${month}-${day}`;
+  const dayOfWeek = bangkokDate.getUTCDay(); // 0 = Sunday, 6 = Saturday
+  const hour = bangkokDate.getUTCHours();
+
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  const isHoliday = holidays.some((h) => h.start === todayStr);
+
+  if (isWeekend || isHoliday) {
+    return 'out_weekend';
+  }
+
+  if (hour >= 16) {
+    return 'out';
+  }
+
+  return 'in';
+}
+
+/**
  * Deduct a quota safely with boundary checking
  */
 export function deductQueueQuota(

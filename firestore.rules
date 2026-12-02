@@ -1,6 +1,13 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isValidHoliday(data) {
+      return data.keys().hasAll(['id', 'title', 'start'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 100
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 160
+        && data.start is string && data.start.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
     // Shared hospital collections: Allow read and write for real-time sync across hospital computers
     match /absence_records/{recordId} {
       allow read, write: if true;
@@ -12,6 +19,11 @@ service cloud.firestore {
 
     match /daily_walk_in_counts/{countId} {
       allow read, write: if true;
+    }
+
+    match /custom_holidays/{holidayId} {
+      allow read, delete: if true;
+      allow create, update: if isValidHoliday(request.resource.data);
     }
 
     // Fallback for tests and any hospital terminal sync

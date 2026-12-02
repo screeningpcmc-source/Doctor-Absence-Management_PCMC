@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from 'react';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
 import {
   CalendarDays,
   Clock,
@@ -36,6 +36,7 @@ import {
   normalizeDoctorName,
   getOperationalToday,
   matchesTimeFilter,
+  getDefaultTimeShiftFilter,
   TIME_SHIFT_FILTER_OPTIONS,
   type TimeShiftFilter,
 } from '../utils/absence-logic';
@@ -132,9 +133,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   const [mobileTab, setMobileTab] = useState<'agenda-quota' | 'calendar'>('agenda-quota');
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState<boolean>(false);
 
-  // Shared live search query & time-shift filter
+  // Shared live search query & time-shift filter (defaults to current Bangkok time/weekend/holiday)
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [selectedTimeFilter, setSelectedTimeFilter] = useState<TimeShiftFilter>('all');
+  const hasManualTimeFilterRef = useRef<boolean>(false);
+  const [selectedTimeFilter, setSelectedTimeFilter] = useState<TimeShiftFilter>(() =>
+    getDefaultTimeShiftFilter(Date.now(), holidays)
+  );
+
+  // Sync default filter if holidays load asynchronously before manual user selection
+  useEffect(() => {
+    if (!hasManualTimeFilterRef.current) {
+      setSelectedTimeFilter(getDefaultTimeShiftFilter(Date.now(), holidays));
+    }
+  }, [holidays]);
 
   // Calendar month navigation state
   const [currentMonthDate, setCurrentMonthDate] = useState<Date>(() => {
@@ -500,8 +511,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           <span>ปฏิทินเลือกวัน</span>
         </div>
         {holidaysByDate.get(selectedDate) && (
-          <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md truncate max-w-[115px]">
-            🎌 วันหยุด
+          <span className="text-[10px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md truncate max-w-[125px]">
+            {holidaysByDate.get(selectedDate)!.isCustom ? '🏥 วันหยุด รพ.' : '🎌 วันหยุด'}
           </span>
         )}
       </div>
@@ -637,7 +648,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     </div>
   );
 
-  // Reusable Horizontal Quota Card (matches attached mockup: Header / Big Fraction / [-] [Progress] [+] / Footer)
+  // Reusable Horizontal Quota Card with vivid department color coding
   const renderQuotaCard = (q: QueueRecord) => {
     const dpt = deptMap.get(q.DepartmentId) || {
       name: q.DepartmentId,
@@ -677,9 +688,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         : docName
       : specText
       ? `ระดับแผนก (${specText})`
-      : '';
-
-    const headerTitle = docDisplay ? `${dpt.name} / ${docDisplay}` : dpt.name;
+      : 'โควตาระดับแผนก';
 
     return (
       <div
@@ -687,36 +696,60 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         className={`rounded-2xl border overflow-hidden transition-colors select-none flex flex-col justify-between ${
           isFull
             ? 'border-rose-300 bg-rose-50/70'
-            : 'border-slate-200/90 bg-white hover:border-slate-300'
+            : 'bg-white hover:shadow-xs'
         }`}
+        style={isFull ? undefined : { borderColor: `${dpt.color}45` }}
       >
-        {/* Top Dept & Doctor Header Strip */}
+        {/* Solid Department Color Top Bar */}
+        <div
+          className="h-1.5 w-full shrink-0"
+          style={{ backgroundColor: isFull ? '#e11d48' : dpt.color }}
+        />
+
+        {/* Top Dept Color Header Strip + Non-bold Doctor Name */}
         <div
           onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-          className={`px-3 py-1.5 text-center border-b ${
+          className={`px-3 py-1.5 border-b text-center ${
             matchingEvt ? 'cursor-pointer hover:opacity-90' : ''
-          } ${
-            isFull
-              ? 'bg-rose-100/90 border-rose-200 text-rose-900'
-              : 'bg-slate-100/90 border-slate-200/70 text-slate-800'
           }`}
-          title={matchingEvt ? `${headerTitle} — คลิกเพื่อดูรายละเอียด` : headerTitle}
+          style={{
+            backgroundColor: isFull ? '#ffe4e6' : dpt.bg,
+            borderBottomColor: isFull ? '#fecdd3' : `${dpt.color}28`,
+          }}
+          title={
+            matchingEvt
+              ? `${dpt.name} / ${docDisplay} — คลิกเพื่อดูรายละเอียด`
+              : `${dpt.name} / ${docDisplay}`
+          }
         >
-          <div className="text-xs font-bold truncate">{headerTitle}</div>
+          <div className="flex items-center justify-center gap-1.5 min-w-0">
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: dpt.color }}
+            />
+            <span
+              className="text-xs font-bold truncate"
+              style={{ color: isFull ? '#9f1239' : dpt.text }}
+            >
+              {dpt.name}
+            </span>
+          </div>
+          <div className="text-[15px] font-normal text-slate-900 truncate leading-snug mt-0.5">
+            {docDisplay}
+          </div>
         </div>
 
         {/* Body: Center Metric + Inline [-][Progress][+] + Caption */}
         <div className="px-3 py-2.5 flex flex-col items-center gap-2">
           <div className="flex items-baseline justify-center gap-1 tabular-nums">
             <span
-              className={`text-2xl font-black leading-none tracking-tight ${
-                isFull ? 'text-rose-600' : 'text-[#0d5c54]'
-              }`}
+              className="text-2xl font-bold leading-none tracking-tight"
+              style={{ color: isFull ? '#e11d48' : dpt.text }}
             >
               {currentQ}
             </span>
             <span
-              className={`text-sm font-bold ${isFull ? 'text-rose-700' : 'text-slate-700'}`}
+              className={`text-sm font-semibold ${isFull ? 'text-rose-700' : 'text-slate-700'}`}
             >
               / {maxQ} คิว {isFull ? '(เต็ม)' : ''}
             </span>
@@ -729,7 +762,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               className={`w-8 h-8 flex items-center justify-center rounded-lg border font-bold active:scale-95 transition-all cursor-pointer shrink-0 ${
                 isFull
                   ? 'border-rose-200 bg-white text-rose-400 hover:bg-rose-50'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:border-[#0d5c54]'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               }`}
               title="ตัดคิว (-1 เคส)"
             >
@@ -738,10 +771,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
             <div className="flex-1 h-4 bg-slate-100 rounded-md overflow-hidden border border-slate-200/70">
               <div
-                className={`h-full transition-all duration-200 ${
-                  isFull ? 'bg-rose-600' : 'bg-[#0d5c54]'
-                }`}
-                style={{ width: `${isFull ? 100 : fillPercent}%` }}
+                className="h-full transition-all duration-200"
+                style={{
+                  width: `${isFull ? 100 : fillPercent}%`,
+                  backgroundColor: isFull ? '#e11d48' : dpt.color,
+                }}
               />
             </div>
 
@@ -751,7 +785,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               className={`w-8 h-8 flex items-center justify-center rounded-lg border font-bold active:scale-95 transition-all cursor-pointer shrink-0 ${
                 isFull
                   ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700'
-                  : 'border-slate-300 bg-white text-slate-700 hover:bg-[#e6f4f1] hover:border-[#0d5c54] hover:text-[#0d5c54]'
+                  : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
               }`}
               title="คืนคิว (+1 เคส)"
             >
@@ -771,8 +805,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     );
   };
 
-  // Reusable Doctor Absence Row inside a Department Group (Specialty placed AFTER doctor name)
-  const renderDoctorAbsenceRow = (evt: AbsenceRecord, dpt: Department) => {
+  // Reusable Doctor Absence Row inside a Department Group (Specialty AFTER doctor name, non-bold larger Sarabun doctor name)
+  const renderDoctorAbsenceRow = (evt: AbsenceRecord, dpt: Department, isTwoCol: boolean = false) => {
     const specText =
       evt.Specialty && evt.Specialty !== 'ทั่วไป' && evt.Specialty !== '-'
         ? evt.Specialty.trim()
@@ -827,11 +861,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       <div
         key={evt.ID}
         onClick={() => onOpenEventDetail(evt)}
-        className="px-3.5 py-2.5 hover:bg-slate-50/90 transition-colors cursor-pointer flex flex-col md:flex-row md:items-center justify-between gap-2.5 select-none"
+        className={`px-3.5 py-3 hover:bg-slate-50/90 transition-colors cursor-pointer select-none ${
+          isTwoCol
+            ? 'flex flex-col justify-between gap-2 border-b border-slate-100 md:odd:border-r md:odd:border-r-slate-100'
+            : 'flex flex-col md:flex-row md:items-center justify-between gap-2.5'
+        }`}
       >
-        {/* Left: Avatar + Doctor Name + Specialty AFTER Doctor Name + Shift */}
-        <div className="flex items-center justify-between gap-2.5 md:w-[340px] xl:w-[390px] shrink-0 min-w-0">
-          <div className="flex items-center gap-2.5 min-w-0">
+        {/* Left/Top: Avatar + Larger Non-Bold Doctor Name + Specialty AFTER Doctor Name + Shift */}
+        <div
+          className={`flex items-start sm:items-center justify-between gap-2.5 min-w-0 ${
+            isTwoCol ? 'w-full' : 'md:w-[370px] xl:w-[430px] shrink-0'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div
               className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 border ${
                 isClinicClosed
@@ -848,14 +890,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               )}
             </div>
 
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-sm font-extrabold text-slate-900 leading-snug truncate">
+                <span className="text-[17px] sm:text-[18px] font-normal text-slate-900 leading-snug break-words">
                   {doctorTitle}
                 </span>
                 {specText && (
                   <span
-                    className="text-xs font-bold px-1.5 py-0.5 rounded-md border whitespace-nowrap shrink-0"
+                    className="text-xs font-medium px-2 py-0.5 rounded-md border whitespace-nowrap shrink-0"
                     style={{
                       backgroundColor: dpt.bg,
                       color: dpt.text,
@@ -869,7 +911,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
               {(Number(evt.AffectedPatients) > 0 ||
                 (evt.ReplacementDoc && evt.ReplacementDoc !== 'ไม่มี')) && (
-                <div className="text-[11px] text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
+                <div className="text-xs text-slate-500 flex items-center gap-1.5 flex-wrap mt-0.5">
                   {Number(evt.AffectedPatients) > 0 && (
                     <span className="tabular-nums">กระทบ {evt.AffectedPatients} ราย</span>
                   )}
@@ -877,7 +919,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     evt.ReplacementDoc &&
                     evt.ReplacementDoc !== 'ไม่มี' && <span aria-hidden="true">·</span>}
                   {evt.ReplacementDoc && evt.ReplacementDoc !== 'ไม่มี' && (
-                    <span className="truncate">แพทย์แทน: {evt.ReplacementDoc}</span>
+                    <span className="truncate font-normal">แพทย์แทน: {evt.ReplacementDoc}</span>
                   )}
                 </div>
               )}
@@ -886,119 +928,127 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
 
           <div
             title={shiftHoursTooltip}
-            className={`flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg border whitespace-nowrap shrink-0 ${shiftBadgeClass}`}
+            className={`flex items-center gap-1 text-[11px] font-semibold px-2 py-0.5 rounded-lg border whitespace-nowrap shrink-0 ${shiftBadgeClass}`}
           >
             <Clock className="w-3 h-3 opacity-75 shrink-0" />
             <span>{shiftLabel}</span>
           </div>
         </div>
 
-        {/* Middle: Reason & Note */}
-        <div className="flex-1 min-w-0 flex items-center gap-2 flex-wrap text-xs">
-          <span
-            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap shrink-0 ${
-              isUrgentOrStop
-                ? 'bg-rose-50 text-rose-700 border border-rose-200'
-                : isWalkIn
-                ? 'bg-amber-50 text-amber-800 border border-amber-200'
-                : 'bg-slate-100 text-slate-700 border border-slate-200'
-            }`}
-          >
-            {isUrgentOrStop ? (
-              <Ban className="w-3 h-3 shrink-0" />
-            ) : isWalkIn ? (
-              <AlertTriangle className="w-3 h-3 shrink-0" />
-            ) : (
-              <AlertCircle className="w-3 h-3 shrink-0" />
+        {/* Middle + Actions */}
+        <div
+          className={`flex items-center justify-between gap-2 flex-wrap ${
+            isTwoCol ? 'w-full pt-1 border-t border-slate-100/80' : 'flex-1 min-w-0'
+          }`}
+        >
+          <div className="flex items-center gap-2 flex-wrap text-xs min-w-0 flex-1">
+            <span
+              className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                isUrgentOrStop
+                  ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                  : isWalkIn
+                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                  : 'bg-slate-100 text-slate-700 border border-slate-200'
+              }`}
+            >
+              {isUrgentOrStop ? (
+                <Ban className="w-3 h-3 shrink-0" />
+              ) : isWalkIn ? (
+                <AlertTriangle className="w-3 h-3 shrink-0" />
+              ) : (
+                <AlertCircle className="w-3 h-3 shrink-0" />
+              )}
+              <span>{evt.Reason}</span>
+            </span>
+
+            {Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0) && (
+              <span className="text-[11px] font-semibold text-[#0d5c54] whitespace-nowrap tabular-nums">
+                จำกัด {evt.WalkInQuota} เคส/วัน
+              </span>
             )}
-            <span>{evt.Reason}</span>
-          </span>
 
-          {Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0) && (
-            <span className="text-[11px] font-bold text-[#0d5c54] whitespace-nowrap tabular-nums">
-              จำกัด {evt.WalkInQuota} เคส/วัน
-            </span>
-          )}
+            {evt.Note && (
+              <span className="text-xs text-slate-600 flex items-center gap-1 min-w-0 truncate max-w-full">
+                <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:inline" />
+                <span className="truncate">{evt.Note}</span>
+              </span>
+            )}
+          </div>
 
-          {evt.Note && (
-            <span className="text-xs text-slate-600 flex items-center gap-1 min-w-0 truncate max-w-full">
-              <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0 hidden sm:inline" />
-              <span className="truncate">{evt.Note}</span>
-            </span>
-          )}
-        </div>
-
-        {/* Right: Actions */}
-        <div className="flex items-center justify-end gap-1.5 shrink-0">
-          {onEditEvent && (
+          <div className="flex items-center justify-end gap-1.5 shrink-0">
+            {onEditEvent && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onEditEvent(evt);
+                }}
+                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+                <span>แก้ไข</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                onEditEvent(evt);
+                onOpenEventDetail(evt);
               }}
-              className="min-h-[32px] px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+              className={`min-h-[30px] px-2.5 py-1 rounded-lg border text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
+                isWalkIn
+                  ? 'border-[#9ed0c6] bg-[#e6f4f1] hover:bg-[#d6ede8] text-[#0d5c54]'
+                  : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
+              }`}
             >
-              <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-              <span>แก้ไข</span>
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>ตรวจสอบ</span>
             </button>
-          )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onOpenEventDetail(evt);
-            }}
-            className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors whitespace-nowrap ${
-              isWalkIn
-                ? 'border-[#9ed0c6] bg-[#e6f4f1] hover:bg-[#d6ede8] text-[#0d5c54]'
-                : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700'
-            }`}
-          >
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>ตรวจสอบ</span>
-          </button>
+          </div>
         </div>
       </div>
     );
   };
 
-  // Reusable Grouped Department Absence List
+  // Reusable Grouped Department Absence List (Splits into 2 Left/Right columns when same department has > 1 doctor on the same day)
   const renderGroupedAgendaList = () => (
     <div className="space-y-3">
-      {groupedAgendaEvents.map((group) => (
-        <div
-          key={group.department.id}
-          className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs"
-        >
-          {/* Department Group Header */}
+      {groupedAgendaEvents.map((group) => {
+        const useTwoColumns = group.items.length > 1;
+        return (
           <div
-            className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2"
-            style={{ backgroundColor: `${group.department.bg}` }}
+            key={group.department.id}
+            className="rounded-2xl border border-slate-200/90 bg-white overflow-hidden shadow-2xs"
           >
-            <div className="flex items-center gap-2 min-w-0">
-              <span
-                className="w-2.5 h-2.5 rounded-full shrink-0"
-                style={{ backgroundColor: group.department.color }}
-              />
-              <h4
-                className="text-xs sm:text-sm font-extrabold truncate"
-                style={{ color: group.department.text }}
-              >
-                แผนก{group.department.name}
-              </h4>
+            {/* Department Group Header */}
+            <div
+              className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2"
+              style={{ backgroundColor: `${group.department.bg}` }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-3 h-3 rounded-full shrink-0"
+                  style={{ backgroundColor: group.department.color }}
+                />
+                <h4
+                  className="text-sm font-bold truncate"
+                  style={{ color: group.department.text }}
+                >
+                  แผนก{group.department.name}
+                </h4>
+              </div>
+              <span className="text-xs font-semibold text-slate-600 tabular-nums whitespace-nowrap shrink-0">
+                {group.items.length} รายการ
+              </span>
             </div>
-            <span className="text-[11px] font-bold text-slate-600 tabular-nums whitespace-nowrap shrink-0">
-              {group.items.length} รายการ
-            </span>
-          </div>
 
-          {/* Doctors in this Department */}
-          <div className="divide-y divide-slate-100">
-            {group.items.map((evt) => renderDoctorAbsenceRow(evt, group.department))}
+            {/* Doctors in this Department (2 columns left-right when > 1 doctor on the same day) */}
+            <div className={useTwoColumns ? 'grid grid-cols-1 md:grid-cols-2' : 'divide-y divide-slate-100'}>
+              {group.items.map((evt) => renderDoctorAbsenceRow(evt, group.department, useTwoColumns))}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -1014,11 +1064,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-slate-400 flex flex-col items-center justify-center">
         {holiday && !hasActiveFilters ? (
           <>
-            <div className="text-3xl mb-2">🎌</div>
-            <p className="text-xs font-bold text-rose-700">วันหยุดนักขัตฤกษ์ (Google Calendar ไทย)</p>
-            <p className="text-sm font-black text-rose-900 mt-1">{holiday.title}</p>
-            <p className="text-[11px] text-slate-500 mt-1 max-w-[260px]">
-              วันหยุดราชการตามปฏิทิน Google Calendar / แผนกเปิดตรวจตามเวรวันหยุด
+            <div className="text-3xl mb-2">{holiday.isCustom ? '🏥' : '🎌'}</div>
+            <p className="text-xs font-bold text-rose-700">
+              {holiday.isCustom
+                ? 'วันหยุดพิเศษที่โรงพยาบาลกำหนด'
+                : 'วันหยุดนักขัตฤกษ์ (Google Calendar ไทย)'}
+            </p>
+            <p className="text-base font-bold text-rose-900 mt-1">{holiday.title}</p>
+            {holiday.note && (
+              <p className="text-xs text-rose-700 mt-1 max-w-[300px]">{holiday.note}</p>
+            )}
+            <p className="text-[11px] text-slate-500 mt-1 max-w-[280px]">
+              {holiday.isCustom
+                ? 'วันหยุดพิเศษตามประกาศโรงพยาบาล / เปิดให้บริการตามเวรวันหยุด'
+                : 'วันหยุดราชการตามปฏิทิน Google Calendar / แผนกเปิดตรวจตามเวรวันหยุด'}
             </p>
           </>
         ) : (
@@ -1045,6 +1104,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   onClick={() => {
                     setSearchQuery('');
                     onSelectDeptFilter('all');
+                    hasManualTimeFilterRef.current = true;
                     setSelectedTimeFilter('all');
                   }}
                   className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer transition-colors"
@@ -1272,7 +1332,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 <button
                   key={opt.value}
                   type="button"
-                  onClick={() => setSelectedTimeFilter(opt.value)}
+                  onClick={() => {
+                    hasManualTimeFilterRef.current = true;
+                    setSelectedTimeFilter(opt.value);
+                  }}
                   className={`flex-1 min-h-[36px] px-2.5 py-1 rounded-lg text-xs whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                     isActive
                       ? 'bg-[#0d5c54] text-white font-bold shadow-2xs'
@@ -1286,11 +1349,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
         </div>
 
-        {/* Public Holiday Banner */}
+        {/* Public / Custom Hospital Holiday Banner */}
         {holidaysByDate.get(selectedDate) && (
           <div className="bg-rose-50 border-b border-rose-200 px-3 py-1.5 flex items-center justify-center gap-1.5 text-xs text-rose-800 font-bold shrink-0">
-            <span>🎌</span>
-            <span className="truncate">{holidaysByDate.get(selectedDate)!.title}</span>
+            <span>{holidaysByDate.get(selectedDate)!.isCustom ? '🏥' : '🎌'}</span>
+            <span className="truncate">
+              {holidaysByDate.get(selectedDate)!.title}
+              {holidaysByDate.get(selectedDate)!.note ? ` — ${holidaysByDate.get(selectedDate)!.note}` : ''}
+            </span>
           </div>
         )}
 
@@ -1557,7 +1623,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   <button
                     key={opt.value}
                     type="button"
-                    onClick={() => setSelectedTimeFilter(opt.value)}
+                    onClick={() => {
+                      hasManualTimeFilterRef.current = true;
+                      setSelectedTimeFilter(opt.value);
+                    }}
                     className={`min-h-[34px] px-2.5 py-1 rounded-xl text-xs whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-[#0d5c54] text-white font-bold shadow-2xs'
@@ -1592,7 +1661,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   : 'ไม่มีรายการจำกัดโควตาในวันนี้ · ทุกแผนกเปิดรับผู้ป่วย Walk-in ตามปกติ'}
               </div>
             ) : (
-              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 max-h-[205px] overflow-y-auto pr-0.5">
+              <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5 max-h-[225px] overflow-y-auto pr-0.5">
                 {activeQueues.map((q) => renderQuotaCard(q))}
               </div>
             )}
@@ -1610,8 +1679,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                   · {getThaiDayOfWeek(selectedDate)} · {agendaEvents.length} รายการ
                 </span>
                 {holidaysByDate.get(selectedDate) && (
-                  <span className="bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold px-2 py-0.5 rounded-lg truncate max-w-[180px]">
-                    🎌 {holidaysByDate.get(selectedDate)!.title}
+                  <span className="bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-bold px-2 py-0.5 rounded-lg truncate max-w-[200px]">
+                    {holidaysByDate.get(selectedDate)!.isCustom ? '🏥 ' : '🎌 '}
+                    {holidaysByDate.get(selectedDate)!.title}
                   </span>
                 )}
               </div>

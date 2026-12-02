@@ -6,6 +6,7 @@ import {
   adjustAdminQueue,
   normalizeTimeType,
   matchesTimeFilter,
+  getDefaultTimeShiftFilter,
   getReasonCategory,
   isCriticalEvent,
   calculateNurseProductivity,
@@ -82,6 +83,22 @@ test('matchesTimeFilter filters shifts accurately including both', () => {
   assert.equal(matchesTimeFilter(inShift, 'out_weekend'), false);
   assert.equal(matchesTimeFilter(outShift, 'out_weekend'), false);
   assert.equal(matchesTimeFilter(bothShift, 'out_weekend'), false);
+});
+
+test('getDefaultTimeShiftFilter defaults by Bangkok date/time and holidays', () => {
+  // 2026-12-01 is Tuesday (weekday)
+  const tuesday0801Bkk = Date.parse('2026-12-01T08:01:00+07:00');
+  const tuesday1705Bkk = Date.parse('2026-12-01T17:05:00+07:00');
+  // 2026-12-05 is Saturday
+  const saturday1000Bkk = Date.parse('2026-12-05T10:00:00+07:00');
+  // 2026-12-06 is Sunday
+  const sunday1500Bkk = Date.parse('2026-12-06T15:00:00+07:00');
+
+  assert.equal(getDefaultTimeShiftFilter(tuesday0801Bkk, []), 'in');
+  assert.equal(getDefaultTimeShiftFilter(tuesday1705Bkk, []), 'out');
+  assert.equal(getDefaultTimeShiftFilter(saturday1000Bkk, []), 'out_weekend');
+  assert.equal(getDefaultTimeShiftFilter(sunday1500Bkk, []), 'out_weekend');
+  assert.equal(getDefaultTimeShiftFilter(tuesday0801Bkk, [{ start: '2026-12-01' }]), 'out_weekend');
 });
 
 test('getReasonCategory maps correctly', () => {

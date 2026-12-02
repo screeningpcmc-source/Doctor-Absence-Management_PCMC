@@ -58,6 +58,21 @@
         "updatedBy": { "type": "string" }
       },
       "required": ["keyDateDept", "date", "departmentId", "count"]
+    },
+    "CustomHoliday": {
+      "title": "CustomHoliday",
+      "description": "Hospital-defined special holidays displayed on the shared calendar",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 100 },
+        "title": { "type": "string", "maxLength": 160 },
+        "start": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "note": { "type": "string", "maxLength": 400 },
+        "isCustom": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "title", "start"]
     }
   },
   "firestore": {
@@ -72,6 +87,10 @@
     "/daily_walk_in_counts/{countId}": {
       "schema": "DailyWalkInCount",
       "description": "Daily walk-in counts recorded by triage nurses"
+    },
+    "/custom_holidays/{holidayId}": {
+      "schema": "CustomHoliday",
+      "description": "Hospital special holidays configured by admins and synchronized across all stations"
     }
   }
 }

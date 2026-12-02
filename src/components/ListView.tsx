@@ -11,7 +11,7 @@ import {
   Inbox,
   FileText,
 } from 'lucide-react';
-import { AbsenceRecord, Department } from '../types';
+import { AbsenceRecord, Department, HolidayItem } from '../types';
 import {
   normalizeTimeType,
   matchesTimeFilter,
@@ -24,6 +24,7 @@ interface ListViewProps {
   events: AbsenceRecord[];
   departments: Department[];
   deptMap: Map<string, Department>;
+  holidays?: HolidayItem[];
   onEditEvent: (event: AbsenceRecord) => void;
   onOpenEventDetail: (event: AbsenceRecord) => void;
 }
@@ -32,6 +33,7 @@ export const ListView: React.FC<ListViewProps> = ({
   events,
   departments,
   deptMap,
+  holidays,
   onEditEvent,
   onOpenEventDetail,
 }) => {
@@ -281,13 +283,13 @@ export const ListView: React.FC<ListViewProps> = ({
                   </div>
 
                   <h3
-                    className="font-extrabold text-slate-800 text-sm leading-tight truncate mb-2.5 cursor-pointer hover:text-teal-700"
+                    className="font-normal text-slate-900 text-[17px] leading-snug truncate mb-2.5 cursor-pointer hover:text-teal-700"
                     title={doctorWithSpec}
                     onClick={() => onOpenEventDetail(evt)}
                   >
                     {doctorText}
                     {specText && (
-                      <span className="ml-1.5 font-semibold text-xs text-slate-500">
+                      <span className="ml-1.5 font-medium text-xs text-slate-500">
                         ({specText})
                       </span>
                     )}
@@ -300,12 +302,20 @@ export const ListView: React.FC<ListViewProps> = ({
                       <span className="font-bold text-teal-800">{dateStr}</span>
                     </div>
 
-                    {Boolean(getHolidayForDate(evt.DateStart) || (evt.DateEnd && getHolidayForDate(evt.DateEnd))) && (
-                      <div className="flex items-center gap-1.5 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200/80 w-fit">
-                        <span>🎌</span>
-                        <span>{getHolidayForDate(evt.DateStart)?.title || (evt.DateEnd ? getHolidayForDate(evt.DateEnd)?.title : '')}</span>
-                      </div>
-                    )}
+                    {(() => {
+                      const matchedHoliday = holidays
+                        ? holidays.find((h) => h.start === evt.DateStart) ||
+                          (evt.DateEnd ? holidays.find((h) => h.start === evt.DateEnd) : undefined)
+                        : getHolidayForDate(evt.DateStart) ||
+                          (evt.DateEnd ? getHolidayForDate(evt.DateEnd) : undefined);
+                      if (!matchedHoliday) return null;
+                      return (
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold text-rose-700 bg-rose-50 px-2 py-0.5 rounded border border-rose-200/80 w-fit">
+                          <span>{matchedHoliday.isCustom ? '🏥' : '🎌'}</span>
+                          <span>{matchedHoliday.title}</span>
+                        </div>
+                      );
+                    })()}
 
                     <div className="flex items-center gap-2">
                       <AlertCircle className="w-3.5 h-3.5 text-slate-400 shrink-0" />

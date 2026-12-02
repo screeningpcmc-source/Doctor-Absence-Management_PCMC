@@ -55,4 +55,8 @@ export interface HolidayItem {
   id: string;
   title: string;
   start: string;
+  isCustom?: boolean;
+  note?: string;
+  createdBy?: string;
+  createdAt?: string;
 }

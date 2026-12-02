@@ -11,9 +11,10 @@ import {
   Cpu,
   Copy,
   Check,
-  ShieldAlert,
+  CalendarHeart,
+  CalendarPlus,
 } from 'lucide-react';
-import { QueueRecord, Department } from '../types';
+import { QueueRecord, Department, HolidayItem } from '../types';
 
 interface AdminSettingsViewProps {
   queues: QueueRecord[];
@@ -24,8 +25,34 @@ interface AdminSettingsViewProps {
   departments: Department[];
   deptMap: Map<string, Department>;
   onSaveDepartments: (newDepts: Department[]) => void;
+  customHolidays: HolidayItem[];
+  onSaveCustomHolidays: (items: HolidayItem[]) => void;
+  onDeleteCustomHoliday: (id: string) => void;
   authPin: string;
+  authName?: string;
 }
+
+const SHORT_THAI_MONTHS = [
+  'ม.ค.',
+  'ก.พ.',
+  'มี.ค.',
+  'เม.ย.',
+  'พ.ค.',
+  'มิ.ย.',
+  'ก.ค.',
+  'ส.ค.',
+  'ก.ย.',
+  'ต.ค.',
+  'พ.ย.',
+  'ธ.ค.',
+];
+
+const QUICK_HOLIDAY_PRESETS = [
+  'วันหยุดพิเศษโรงพยาบาล',
+  'วันสถาปนาโรงพยาบาล',
+  'วันหยุดชดเชยพิเศษโรงพยาบาล',
+  'ปิดบริการตรวจเฉพาะทางชั่วคราว',
+];
 
 export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   queues,
@@ -36,11 +63,92 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   departments,
   deptMap,
   onSaveDepartments,
+  customHolidays,
+  onSaveCustomHolidays,
+  onDeleteCustomHoliday,
   authPin,
+  authName,
 }) => {
   const [reasonsList, setReasonsList] = useState<string[]>([...reasons]);
   const [copiedCode, setCopiedCode] = useState(false);
   const [deptsList, setDeptsList] = useState<Department[]>([...departments]);
+  const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // Custom Hospital Holiday form state
+  const [holidayDateStart, setHolidayDateStart] = useState<string>(selectedDate);
+  const [holidayDateEnd, setHolidayDateEnd] = useState<string>(selectedDate);
+  const [holidayTitle, setHolidayTitle] = useState<string>('');
+  const [holidayNote, setHolidayNote] = useState<string>('');
+
+  const showFeedback = (type: 'success' | 'error', message: string) => {
+    setSaveFeedback({ type, message });
+    setTimeout(() => {
+      setSaveFeedback((curr) => (curr?.message === message ? null : curr));
+    }, 4000);
+  };
+
+  const formatThaiDateLabel = (dStr: string) => {
+    if (!dStr) return '';
+    const [y, m, d] = dStr.split('-').map(Number);
+    if (!y || !m || !d) return dStr;
+    return `${d} ${SHORT_THAI_MONTHS[m - 1]} ${y + 543}`;
+  };
+
+  const handleAddCustomHolidays = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanTitle = holidayTitle.trim();
+    if (!holidayDateStart) {
+      showFeedback('error', 'กรุณาเลือกวันที่เริ่มต้นวันหยุดพิเศษ');
+      return;
+    }
+    if (!cleanTitle) {
+      showFeedback('error', 'กรุณาระบุชื่อวันหยุดพิเศษโรงพยาบาล');
+      return;
+    }
+    const endStr = holidayDateEnd && holidayDateEnd >= holidayDateStart ? holidayDateEnd : holidayDateStart;
+    if (holidayDateEnd && holidayDateEnd < holidayDateStart) {
+      showFeedback('error', 'วันที่สิ้นสุดต้องไม่น้อยกว่าวันที่เริ่มต้น');
+      return;
+    }
+
+    const [sy, sm, sd] = holidayDateStart.split('-').map(Number);
+    const [ey, em, ed] = endStr.split('-').map(Number);
+    const cur = new Date(Date.UTC(sy, sm - 1, sd));
+    const stop = new Date(Date.UTC(ey, em - 1, ed));
+
+    const items: HolidayItem[] = [];
+    while (cur <= stop && items.length < 31) {
+      const y = cur.getUTCFullYear();
+      const m = String(cur.getUTCMonth() + 1).padStart(2, '0');
+      const d = String(cur.getUTCDate()).padStart(2, '0');
+      const dateKey = `${y}-${m}-${d}`;
+      items.push({
+        id: `hosp_hol_${dateKey}`,
+        title: cleanTitle,
+        start: dateKey,
+        isCustom: true,
+        note: holidayNote.trim(),
+        createdBy: authName || 'หัวหน้าหน่วย (แอดมิน)',
+        createdAt: new Date().toISOString(),
+      });
+      cur.setUTCDate(cur.getUTCDate() + 1);
+    }
+
+    if (items.length === 0) {
+      showFeedback('error', 'ไม่สามารถสร้างรายการวันหยุดได้ กรุณาตรวจสอบช่วงวันที่');
+      return;
+    }
+
+    onSaveCustomHolidays(items);
+    setHolidayTitle('');
+    setHolidayNote('');
+    showFeedback(
+      'success',
+      items.length > 1
+        ? `เพิ่มวันหยุดพิเศษโรงพยาบาล ${items.length} วันลงปฏิทินเรียบร้อย`
+        : `เพิ่มวันหยุดพิเศษ "${cleanTitle}" (${formatThaiDateLabel(items[0].start)}) ลงปฏิทินแล้ว`
+    );
+  };
 
   const activeQueues = queues.filter((q) => q.Date === selectedDate);
 
@@ -62,11 +170,11 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const handleSaveReasons = () => {
     const cleaned = reasonsList.map((r) => r.trim()).filter(Boolean);
     if (cleaned.length === 0) {
-      alert('ต้องมีรายการเหตุผลเหลืออย่างน้อย 1 รายการ');
+      showFeedback('error', 'ต้องมีรายการเหตุผลเหลืออย่างน้อย 1 รายการ');
       return;
     }
     onSaveReasons(cleaned);
-    alert('บันทึกตัวเลือกเหตุผลเรียบร้อยแล้ว');
+    showFeedback('success', 'บันทึกตัวเลือกเหตุผลเรียบร้อยแล้ว');
   };
 
   const handleAddDept = () => {
@@ -87,11 +195,11 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const handleSaveDepts = () => {
     const valid = deptsList.filter((d) => d.name.trim() !== '');
     if (valid.length === 0) {
-      alert('ต้องมีแผนกอย่างน้อย 1 รายการ');
+      showFeedback('error', 'ต้องมีแผนกอย่างน้อย 1 รายการ');
       return;
     }
     onSaveDepartments(valid);
-    alert('บันทึกรายชื่อแผนกเรียบร้อย');
+    showFeedback('success', 'บันทึกรายชื่อแผนกและสีประจำแผนกเรียบร้อยแล้ว');
   };
 
   const optimizedGASCode = `/**
@@ -141,22 +249,36 @@ function getEventsOptimized() {
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-8 w-full max-w-5xl mx-auto space-y-8">
       {/* Title */}
-      <div className="border-b border-slate-200 pb-5">
-        <div className="flex items-center gap-2 mb-1">
-          <span className="bg-teal-100 text-teal-800 text-[10px] font-black px-2 py-0.5 rounded-full uppercase">
-            Admin Panel
-          </span>
-          <h2 className="text-2xl font-black text-slate-900 tracking-tight">
-            ตัวควบคุม &amp; บริหารจัดการคิว
-          </h2>
+      <div className="border-b border-slate-200 pb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <div className="flex items-center gap-2 mb-1">
+            <span className="bg-teal-100 text-teal-800 text-[10px] font-black px-2 py-0.5 rounded-full uppercase">
+              Admin Panel
+            </span>
+            <h2 className="text-2xl font-black text-slate-900 tracking-tight">
+              ตัวควบคุม &amp; บริหารจัดการคิว
+            </h2>
+          </div>
+          <p className="text-slate-500 text-xs font-medium">
+            จัดการโควตาคิวประจำวัน กำหนดวันหยุดพิเศษโรงพยาบาล ตั้งค่าเหตุผลการงดตรวจ และสีประจำแผนก
+          </p>
         </div>
-        <p className="text-slate-500 text-xs font-medium">
-          จัดการโควตาคิวประจำวัน ตั้งค่าเหตุผลการงดตรวจ และปรับปรุงประสิทธิภาพระบบ
-        </p>
+
+        {saveFeedback && (
+          <div
+            className={`px-3.5 py-2 rounded-xl border text-xs font-bold flex items-center gap-2 shrink-0 ${
+              saveFeedback.type === 'error'
+                ? 'bg-rose-50 border-rose-200 text-rose-800'
+                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+            }`}
+          >
+            <span>{saveFeedback.message}</span>
+          </div>
+        )}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* LEFT COLUMN: Queue & Department management (7 cols) */}
+        {/* LEFT COLUMN: Queue, Custom Hospital Holidays & Department management (7 cols) */}
         <div className="lg:col-span-7 space-y-6">
           {/* Active Queues Management */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
@@ -231,6 +353,150 @@ function getEventsOptimized() {
                     </div>
                   );
                 })
+              )}
+            </div>
+          </div>
+
+          {/* Custom Hospital Special Holidays Management Panel */}
+          <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
+            <div className="bg-rose-50/70 px-5 py-3.5 border-b border-rose-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <div className="bg-rose-600 p-2 rounded-lg text-white">
+                  <CalendarHeart className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    จัดการวันหยุดพิเศษที่โรงพยาบาลกำหนดเอง
+                  </h3>
+                  <p className="text-[11px] text-slate-500 font-medium">
+                    แสดงบนปฏิทินทุกเครื่องทันที และปรับช่วงเวลาเริ่มต้นเป็นวันหยุดอัตโนมัติ
+                  </p>
+                </div>
+              </div>
+              <span className="bg-white text-rose-700 text-xs font-bold px-2.5 py-1 rounded-full border border-rose-200 tabular-nums shrink-0">
+                {customHolidays.length} วัน
+              </span>
+            </div>
+
+            <form onSubmit={handleAddCustomHolidays} className="p-4 space-y-3 border-b border-slate-100 bg-slate-50/50">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    วันที่เริ่มต้น *
+                  </label>
+                  <input
+                    type="date"
+                    value={holidayDateStart}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setHolidayDateStart(val);
+                      if (!holidayDateEnd || holidayDateEnd < val) {
+                        setHolidayDateEnd(val);
+                      }
+                    }}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-rose-500"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    ถึงวันที่ (กรณีหยุดต่อเนื่อง)
+                  </label>
+                  <input
+                    type="date"
+                    value={holidayDateEnd}
+                    min={holidayDateStart}
+                    onChange={(e) => setHolidayDateEnd(e.target.value)}
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-rose-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                  ชื่อวันหยุดพิเศษโรงพยาบาล *
+                </label>
+                <input
+                  type="text"
+                  value={holidayTitle}
+                  onChange={(e) => setHolidayTitle(e.target.value)}
+                  placeholder="เช่น วันหยุดพิเศษโรงพยาบาล / วันสถาปนาโรงพยาบาล"
+                  className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-slate-800 outline-none focus:border-rose-500"
+                  required
+                />
+                <div className="flex flex-wrap gap-1.5 mt-1.5">
+                  {QUICK_HOLIDAY_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setHolidayTitle(preset)}
+                      className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-white border border-slate-200 text-slate-600 hover:border-rose-300 hover:text-rose-700 cursor-pointer transition-colors"
+                    >
+                      + {preset}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2 items-stretch sm:items-end">
+                <div className="flex-1">
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    หมายเหตุเพิ่มเติม (ถ้ามี)
+                  </label>
+                  <input
+                    type="text"
+                    value={holidayNote}
+                    onChange={(e) => setHolidayNote(e.target.value)}
+                    placeholder="เช่น เปิดเฉพาะเวรวันหยุด / ฉุกเฉิน 24 ชม."
+                    className="w-full bg-white border border-slate-200 rounded-lg px-3 py-1.5 text-xs text-slate-800 outline-none focus:border-rose-500"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <CalendarPlus className="w-3.5 h-3.5" />
+                  <span>เพิ่มลงปฏิทิน</span>
+                </button>
+              </div>
+            </form>
+
+            <div className="p-4 max-h-[240px] overflow-y-auto space-y-2">
+              {customHolidays.length === 0 ? (
+                <div className="text-center py-5 text-slate-400 text-xs font-medium bg-slate-50 rounded-xl border border-dashed border-slate-200">
+                  ยังไม่มีรายการวันหยุดพิเศษที่โรงพยาบาลกำหนดเอง
+                </div>
+              ) : (
+                customHolidays.map((h) => (
+                  <div
+                    key={h.id || h.start}
+                    className="flex items-center justify-between gap-3 bg-rose-50/40 hover:bg-rose-50/70 px-3 py-2 rounded-xl border border-rose-200/70 transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-xs font-bold text-rose-700 bg-white border border-rose-200 px-2 py-0.5 rounded-md tabular-nums shrink-0">
+                          {formatThaiDateLabel(h.start)}
+                        </span>
+                        <span className="text-sm font-semibold text-slate-900 truncate">
+                          {h.title}
+                        </span>
+                      </div>
+                      {h.note && (
+                        <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                          หมายเหตุ: {h.note}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onDeleteCustomHoliday(h.id || `hosp_hol_${h.start}`)}
+                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-white rounded-lg border border-transparent hover:border-rose-200 transition-colors cursor-pointer shrink-0"
+                      title="ลบวันหยุดพิเศษนี้"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))
               )}
             </div>
           </div>

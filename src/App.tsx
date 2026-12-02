@@ -29,6 +29,9 @@ import {
   saveWalkInToFirestore,
   seedFirestoreIfEmptyOnce,
   subscribeToBroadcast,
+  subscribeToCustomHolidays,
+  saveCustomHolidayToFirestore,
+  deleteCustomHolidayFromFirestore,
 } from './services/firestoreSync';
 import {
   AbsenceRecord,
@@ -45,7 +48,12 @@ import {
   getInitialWalkInCounts,
   getHolidays,
 } from './services/dataStorage';
-import { syncGoogleCalendarHolidays } from './services/holidaysService';
+import {
+  syncGoogleCalendarHolidays,
+  getCustomHolidaysFromLocalStorage,
+  saveCustomHolidaysToLocalStorage,
+  mergeAllHolidays,
+} from './services/holidaysService';
 import {
   getOperationalToday,
   deductQueueQuota,
@@ -82,7 +90,27 @@ export default function App() {
   const [departments, setDepartments] = useState<Department[]>(() => {
     try {
       const saved = localStorage.getItem('app_departments');
-      return saved ? JSON.parse(saved) : INITIAL_DEPARTMENTS;
+      if (!saved) return INITIAL_DEPARTMENTS;
+      const parsed: Department[] = JSON.parse(saved);
+      if (localStorage.getItem('app_dept_palette_v') !== 'v2') {
+        const defaultMap = new Map(INITIAL_DEPARTMENTS.map((d) => [d.id, d]));
+        const paletteIds = new Set(['internal', 'surgery', 'ortho', 'rehab', 'pediatric', 'obs', 'gyn']);
+        const migrated = parsed.map((d) => {
+          if (paletteIds.has(d.id)) {
+            const def = defaultMap.get(d.id);
+            if (def) {
+              return { ...d, color: def.color, bg: def.bg, text: def.text };
+            }
+          }
+          return d;
+        });
+        try {
+          localStorage.setItem('app_departments', JSON.stringify(migrated));
+          localStorage.setItem('app_dept_palette_v', 'v2');
+        } catch {}
+        return migrated;
+      }
+      return parsed;
     } catch {
       return INITIAL_DEPARTMENTS;
     }
@@ -115,13 +143,21 @@ export default function App() {
     }
   });
 
-  const [holidays, setHolidays] = useState<HolidayItem[]>(() => getHolidays());
+  const [officialHolidays, setOfficialHolidays] = useState<HolidayItem[]>(() => getHolidays([]));
+  const [customHolidays, setCustomHolidays] = useState<HolidayItem[]>(() =>
+    getCustomHolidaysFromLocalStorage()
+  );
+
+  const holidays = useMemo(
+    () => mergeAllHolidays(officialHolidays, customHolidays),
+    [officialHolidays, customHolidays]
+  );
 
   // Background sync for Google Calendar Thailand holidays
   useEffect(() => {
     syncGoogleCalendarHolidays().then((res) => {
       if (res && res.success && res.holidays && res.holidays.length > 0) {
-        setHolidays(res.holidays);
+        setOfficialHolidays(res.holidays);
       }
     });
   }, []);
@@ -303,6 +339,13 @@ export default function App() {
       }
     });
 
+    const unsubCustomHolidays = subscribeToCustomHolidays((hList) => {
+      if (hList) {
+        saveCustomHolidaysToLocalStorage(hList);
+        setCustomHolidays(hList);
+      }
+    });
+
     // Cross-tab broadcast listener on same machine (0ms latency between tabs/windows)
     const unsubBroadcast = subscribeToBroadcast((type, data) => {
       if (type === 'ABSENCE_SAVED' && data) {
@@ -379,6 +422,23 @@ export default function App() {
           } catch {}
           return next;
         });
+      } else if (type === 'CUSTOM_HOLIDAY_SAVED' && data) {
+        setCustomHolidays((prev) => {
+          const idx = prev.findIndex((h) => h.id === data.id || h.start === data.start);
+          const next =
+            idx !== -1
+              ? prev.map((h, i) => (i === idx ? { ...data, isCustom: true } : h))
+              : [...prev, { ...data, isCustom: true }];
+          next.sort((a, b) => a.start.localeCompare(b.start));
+          saveCustomHolidaysToLocalStorage(next);
+          return next;
+        });
+      } else if (type === 'CUSTOM_HOLIDAY_DELETED' && data) {
+        setCustomHolidays((prev) => {
+          const next = prev.filter((h) => h.id !== data.id);
+          saveCustomHolidaysToLocalStorage(next);
+          return next;
+        });
       }
     });
 
@@ -386,6 +446,7 @@ export default function App() {
       unsubAbsences();
       unsubQueues();
       unsubWalkIns();
+      unsubCustomHolidays();
       unsubBroadcast();
     };
   }, []);
@@ -1174,6 +1235,54 @@ export default function App() {
     [requirePin, showToast]
   );
 
+  const handleSaveCustomHolidays = useCallback(
+    async (items: HolidayItem[]) => {
+      if (!items.length) return;
+      const stamped = items.map((item) => ({
+        ...item,
+        id: item.id || `hosp_hol_${item.start}`,
+        isCustom: true,
+        createdBy: item.createdBy || authNameRef.current || 'หัวหน้าหน่วย (แอดมิน)',
+        createdAt: item.createdAt || new Date().toISOString(),
+      }));
+
+      setCustomHolidays((prev) => {
+        const map = new Map<string, HolidayItem>();
+        for (const existing of prev) {
+          map.set(existing.start, existing);
+        }
+        for (const item of stamped) {
+          map.set(item.start, item);
+        }
+        const next = Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
+        saveCustomHolidaysToLocalStorage(next);
+        return next;
+      });
+
+      Promise.all(stamped.map((item) => saveCustomHolidayToFirestore(item))).catch(() => {});
+      showToast(
+        stamped.length > 1
+          ? `เพิ่มวันหยุดพิเศษโรงพยาบาล ${stamped.length} วันลงปฏิทินเรียบร้อยแล้ว`
+          : `เพิ่มวันหยุดพิเศษ "${stamped[0].title}" ลงปฏิทินเรียบร้อยแล้ว`,
+        'success'
+      );
+    },
+    [showToast]
+  );
+
+  const handleDeleteCustomHoliday = useCallback(
+    async (id: string) => {
+      setCustomHolidays((prev) => {
+        const next = prev.filter((h) => h.id !== id);
+        saveCustomHolidaysToLocalStorage(next);
+        return next;
+      });
+      deleteCustomHolidayFromFirestore(id).catch(() => {});
+      showToast('ลบวันหยุดพิเศษโรงพยาบาลออกจากปฏิทินแล้ว', 'info');
+    },
+    [showToast]
+  );
+
   const handleShareLink = () => {
     const shareUrl = getShareableLink(gasUrl);
     navigator.clipboard.writeText(shareUrl);
@@ -1264,6 +1373,7 @@ export default function App() {
             events={events}
             departments={departments}
             deptMap={deptMap}
+            holidays={holidays}
             onEditEvent={handleOpenEdit}
             onOpenEventDetail={handleOpenDetail}
           />
@@ -1303,7 +1413,11 @@ export default function App() {
             departments={departments}
             deptMap={deptMap}
             onSaveDepartments={setDepartments}
+            customHolidays={customHolidays}
+            onSaveCustomHolidays={handleSaveCustomHolidays}
+            onDeleteCustomHoliday={handleDeleteCustomHoliday}
             authPin={authPin}
+            authName={authName}
           />
         )}
       </main>
@@ -1343,6 +1457,7 @@ export default function App() {
         }}
         event={inspectingEvent}
         deptMap={deptMap}
+        holidays={holidays}
         authName={authName}
         authPin={authPin}
         onRequirePin={requirePin}

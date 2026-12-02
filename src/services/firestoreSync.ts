@@ -14,7 +14,7 @@ import {
 } from 'firebase/firestore';
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { AbsenceRecord, QueueRecord, WalkInCountRecord } from '../types';
+import { AbsenceRecord, QueueRecord, WalkInCountRecord, HolidayItem } from '../types';
 import { normalizeDoctorName } from '../utils/absence-logic';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
@@ -26,6 +26,7 @@ export const db = firebaseConfig.firestoreDatabaseId
 const COLLECTION_ABSENCES = 'absence_records';
 const COLLECTION_QUEUES = 'walk_in_quotas';
 const COLLECTION_WALKINS = 'daily_walk_in_counts';
+const COLLECTION_CUSTOM_HOLIDAYS = 'custom_holidays';
 
 // BroadcastChannel for instant zero-latency cross-tab synchronization on the same device
 const BROADCAST_CHANNEL_NAME = 'pcmc_doctor_absence_channel';
@@ -509,5 +510,83 @@ export const seedFirestoreIfEmptyOnce = async (
     await setDoc(metaRef, { seededAt: new Date().toISOString() });
   } catch (err: any) {
     console.warn('One-time Firestore seed note:', err.message);
+  }
+};
+
+/**
+ * Subscribe to real-time custom hospital holidays across all stations
+ */
+export const subscribeToCustomHolidays = (
+  onUpdate: (holidays: HolidayItem[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe => {
+  let isInitial = true;
+  try {
+    const colRef = collection(db, COLLECTION_CUSTOM_HOLIDAYS);
+    return onSnapshot(
+      colRef,
+      (snapshot) => {
+        const list: HolidayItem[] = [];
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (data.start && data.title) {
+            list.push({
+              id: String(data.id || docSnap.id),
+              title: String(data.title),
+              start: String(data.start),
+              isCustom: true,
+              note: data.note ? String(data.note) : '',
+              createdBy: data.createdBy ? String(data.createdBy) : '',
+              createdAt: data.createdAt ? String(data.createdAt) : '',
+            });
+          }
+        });
+        if (list.length > 0 || !snapshot.metadata.fromCache || !isInitial) {
+          list.sort((a, b) => a.start.localeCompare(b.start));
+          onUpdate(list);
+        }
+        isInitial = false;
+      },
+      (error) => {
+        console.warn('Firestore custom holidays listener note:', error.message);
+        if (onError) onError(error);
+      }
+    );
+  } catch (err: any) {
+    return () => {};
+  }
+};
+
+/**
+ * Save a hospital custom holiday to Firestore & broadcast to same-device tabs
+ */
+export const saveCustomHolidayToFirestore = async (holiday: HolidayItem): Promise<void> => {
+  try {
+    const safeId = String(holiday.id || `hosp_hol_${holiday.start}`);
+    const payload: HolidayItem = {
+      id: safeId,
+      title: String(holiday.title || '').slice(0, 160),
+      start: String(holiday.start || ''),
+      isCustom: true,
+      note: String(holiday.note || '').slice(0, 400),
+      createdBy: String(holiday.createdBy || 'หัวหน้าหน่วย (แอดมิน)').slice(0, 120),
+      createdAt: String(holiday.createdAt || new Date().toISOString()),
+    };
+    await setDoc(doc(db, COLLECTION_CUSTOM_HOLIDAYS, safeId), payload);
+    broadcastHospitalEvent('CUSTOM_HOLIDAY_SAVED', payload);
+  } catch (err: any) {
+    console.warn('Could not save custom holiday to Firestore:', err.message);
+  }
+};
+
+/**
+ * Delete a hospital custom holiday from Firestore & broadcast
+ */
+export const deleteCustomHolidayFromFirestore = async (id: string): Promise<void> => {
+  try {
+    await deleteDoc(doc(db, COLLECTION_CUSTOM_HOLIDAYS, String(id)));
+    broadcastHospitalEvent('CUSTOM_HOLIDAY_DELETED', { id });
+  } catch (err: any) {
+    console.warn('Could not delete custom holiday from Firestore:', err.message);
   }
 };

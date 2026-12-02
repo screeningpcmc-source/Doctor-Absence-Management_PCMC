@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { X, Edit3, Stethoscope, Trash2, Lock, ShieldCheck } from 'lucide-react';
-import { AbsenceRecord, Department } from '../types';
+import { AbsenceRecord, Department, HolidayItem } from '../types';
 import { normalizeTimeType } from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
 
@@ -9,6 +9,7 @@ interface EventDetailModalProps {
   onClose: () => void;
   event: AbsenceRecord | null;
   deptMap: Map<string, Department>;
+  holidays?: HolidayItem[];
   onEdit: (event: AbsenceRecord) => void;
   onDelete?: (id: string) => void;
   authName?: string;
@@ -21,6 +22,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   onClose,
   event,
   deptMap,
+  holidays,
   onEdit,
   onDelete,
   authName,
@@ -123,9 +125,9 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-lg overflow-hidden my-6 border border-slate-200">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-          <div className="flex items-center gap-2">
-            <Stethoscope className="w-5 h-5 text-teal-600" />
-            <h3 className="font-extrabold text-base text-slate-800 tracking-tight truncate max-w-[320px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <Stethoscope className="w-5 h-5 text-teal-600 shrink-0" />
+            <h3 className="font-normal text-lg text-slate-900 tracking-tight truncate max-w-[340px]">
               {doctorTitle}
             </h3>
           </div>
@@ -154,16 +156,23 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
             <span className="font-bold text-slate-800">{dateDisplay}</span>
           </div>
 
-          {Boolean(getHolidayForDate(event.DateStart) || (event.DateEnd && getHolidayForDate(event.DateEnd))) && (
-            <div className="flex items-center justify-between py-2 bg-rose-50 border border-rose-200 px-3 rounded-lg text-rose-800">
-              <span className="font-bold text-xs flex items-center gap-1.5">
-                <span>🎌</span> วันหยุดนักขัตฤกษ์:
-              </span>
-              <span className="font-bold text-xs text-rose-900">
-                {getHolidayForDate(event.DateStart)?.title || (event.DateEnd ? getHolidayForDate(event.DateEnd)?.title : '')}
-              </span>
-            </div>
-          )}
+          {(() => {
+            const matchedHoliday = holidays
+              ? holidays.find((h) => h.start === event.DateStart) ||
+                (event.DateEnd ? holidays.find((h) => h.start === event.DateEnd) : undefined)
+              : getHolidayForDate(event.DateStart) ||
+                (event.DateEnd ? getHolidayForDate(event.DateEnd) : undefined);
+            if (!matchedHoliday) return null;
+            return (
+              <div className="flex items-center justify-between py-2 bg-rose-50 border border-rose-200 px-3 rounded-lg text-rose-800">
+                <span className="font-bold text-xs flex items-center gap-1.5">
+                  <span>{matchedHoliday.isCustom ? '🏥' : '🎌'}</span>
+                  <span>{matchedHoliday.isCustom ? 'วันหยุดพิเศษโรงพยาบาล:' : 'วันหยุดนักขัตฤกษ์:'}</span>
+                </span>
+                <span className="font-bold text-xs text-rose-900">{matchedHoliday.title}</span>
+              </div>
+            );
+          })()}
 
           <div className="flex items-center justify-between py-2">
             <span className="font-bold text-slate-400 text-xs">⏰ ช่วงเวลา:</span>

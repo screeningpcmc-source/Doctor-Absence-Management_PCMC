@@ -3,18 +3,59 @@ import { GOOGLE_CALENDAR_THAILAND_HOLIDAYS } from './thailandHolidaysData';
 
 export const THAILAND_HOLIDAY_CALENDAR_ID = 'th.th#holiday@group.v.calendar.google.com';
 const LOCAL_STORAGE_HOLIDAYS_KEY = 'gcal_thailand_holidays_cache';
+export const LOCAL_STORAGE_CUSTOM_HOLIDAYS_KEY = 'app_custom_holidays';
+
+export function getCustomHolidaysFromLocalStorage(): HolidayItem[] {
+  try {
+    const raw = localStorage.getItem(LOCAL_STORAGE_CUSTOM_HOLIDAYS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed
+        .filter((h) => h && typeof h.start === 'string' && typeof h.title === 'string')
+        .map((h) => ({ ...h, isCustom: true }));
+    }
+  } catch (err) {
+    console.warn('Failed to read custom holidays from localStorage:', err);
+  }
+  return [];
+}
+
+export function saveCustomHolidaysToLocalStorage(items: HolidayItem[]): void {
+  try {
+    localStorage.setItem(LOCAL_STORAGE_CUSTOM_HOLIDAYS_KEY, JSON.stringify(items));
+  } catch (err) {
+    console.warn('Failed to save custom holidays to localStorage:', err);
+  }
+}
+
+export function mergeAllHolidays(
+  baseHolidays: HolidayItem[],
+  customHolidays: HolidayItem[]
+): HolidayItem[] {
+  const map = new Map<string, HolidayItem>();
+  for (const item of baseHolidays) {
+    map.set(item.start, item);
+  }
+  for (const item of customHolidays) {
+    if (item && item.start) {
+      map.set(item.start, { ...item, isCustom: true });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
+}
 
 /**
- * Returns all public holidays in Thailand based on Google Calendar (th.th#holiday@group.v.calendar.google.com).
- * Includes official public holidays and substitution days (วันหยุดชดเชย).
+ * Returns all public holidays in Thailand based on Google Calendar (th.th#holiday@group.v.calendar.google.com)
+ * merged with hospital-defined custom special holidays.
  */
-export function getHolidays(): HolidayItem[] {
+export function getHolidays(customHolidays?: HolidayItem[]): HolidayItem[] {
+  let base = GOOGLE_CALENDAR_THAILAND_HOLIDAYS;
   try {
     const cached = localStorage.getItem(LOCAL_STORAGE_HOLIDAYS_KEY);
     if (cached) {
       const parsed: HolidayItem[] = JSON.parse(cached);
       if (Array.isArray(parsed) && parsed.length > 0) {
-        // Merge with built-in to guarantee full coverage
         const map = new Map<string, HolidayItem>();
         for (const item of GOOGLE_CALENDAR_THAILAND_HOLIDAYS) {
           map.set(item.start, item);
@@ -22,14 +63,15 @@ export function getHolidays(): HolidayItem[] {
         for (const item of parsed) {
           map.set(item.start, item);
         }
-        return Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
+        base = Array.from(map.values()).sort((a, b) => a.start.localeCompare(b.start));
       }
     }
   } catch (err) {
     console.warn('Failed to read cached holidays from localStorage:', err);
   }
 
-  return GOOGLE_CALENDAR_THAILAND_HOLIDAYS;
+  const customs = customHolidays ?? getCustomHolidaysFromLocalStorage();
+  return mergeAllHolidays(base, customs);
 }
 
 /**
@@ -41,7 +83,7 @@ export function getHolidayForDate(dateStr: string): HolidayItem | undefined {
 }
 
 /**
- * Check if a given date string (YYYY-MM-DD) is a Thailand public holiday
+ * Check if a given date string (YYYY-MM-DD) is a Thailand public or hospital holiday
  */
 export function isThailandHoliday(dateStr: string): boolean {
   return Boolean(getHolidayForDate(dateStr));
