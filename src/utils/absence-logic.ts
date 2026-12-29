@@ -51,6 +51,288 @@ export function formatCanonicalDoctorName(prefix: string, name: string): string 
   return `${cleanPrefix}${cleanName}`;
 }
 
+/**
+ * Normalize a doctor name strictly for duplicate detection.
+ * Removes prefix spacing, collapses whitespace, lowercases, and strips trailing
+ * parenthesized specialty/notes (e.g. 'นพ.สิงหา (Breast)' -> 'นพ.สิงหา').
+ */
+export function getDoctorComparisonKey(name?: string): string {
+  const norm = normalizeDoctorName(name);
+  if (norm === '-') return '-';
+  return norm
+    .replace(/\s*\([^)]*\)\s*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+/**
+ * Check whether two YYYY-MM-DD date ranges overlap (inclusive).
+ */
+export function doDateRangesOverlap(
+  aStart: string,
+  aEnd: string | undefined,
+  bStart: string,
+  bEnd: string | undefined
+): boolean {
+  if (!aStart || !bStart) return false;
+  const aStop = aEnd && aEnd >= aStart ? aEnd : aStart;
+  const bStop = bEnd && bEnd >= bStart ? bEnd : bStart;
+  return aStart <= bStop && bStart <= aStop;
+}
+
+/**
+ * Check whether two absence time shifts overlap.
+ * Note: 'both' (08:00-20:00) overlaps with 'in', 'out', and 'both'.
+ */
+export function doTimeShiftsOverlap(
+  a: Partial<AbsenceRecord>,
+  b: Partial<AbsenceRecord>
+): boolean {
+  const shiftA = normalizeTimeType(a);
+  const shiftB = normalizeTimeType(b);
+  if (shiftA === shiftB) return true;
+  if (shiftA === 'both' && (shiftB === 'in' || shiftB === 'out')) return true;
+  if (shiftB === 'both' && (shiftA === 'in' || shiftA === 'out')) return true;
+  return false;
+}
+
+/**
+ * Check if two absence records represent the same doctor in the same department
+ * on overlapping date(s) and overlapping shift(s).
+ * Department-level / clinic-closed records (DoctorName === '-') are excluded.
+ */
+export function isDuplicateDoctorAbsence(
+  a: Partial<AbsenceRecord>,
+  b: Partial<AbsenceRecord>
+): boolean {
+  if (!a.DepartmentId || !b.DepartmentId || a.DepartmentId !== b.DepartmentId) return false;
+  const keyA = getDoctorComparisonKey(a.DoctorName);
+  const keyB = getDoctorComparisonKey(b.DoctorName);
+  if (keyA === '-' || keyB === '-' || keyA !== keyB) return false;
+  if (!doDateRangesOverlap(a.DateStart || '', a.DateEnd, b.DateStart || '', b.DateEnd)) return false;
+  return doTimeShiftsOverlap(a, b);
+}
+
+/**
+ * Find all existing records that conflict with a candidate absence record.
+ */
+export function findConflictingDoctorAbsences(
+  candidate: Partial<AbsenceRecord>,
+  existingRecords: ReadonlyArray<AbsenceRecord>,
+  excludeId?: string
+): AbsenceRecord[] {
+  const key = getDoctorComparisonKey(candidate.DoctorName);
+  if (!candidate.DepartmentId || key === '-' || !candidate.DateStart) return [];
+  return existingRecords.filter((rec) => {
+    if (excludeId && rec.ID === excludeId) return false;
+    return isDuplicateDoctorAbsence(candidate, rec);
+  });
+}
+
+function scoreAbsenceCompleteness(rec: AbsenceRecord): number {
+  let score = 0;
+  const spec = (rec.Specialty || '').trim();
+  if (spec && spec !== 'ทั่วไป' && spec !== '-') score += 10;
+  if (Number(rec.WalkInQuota) > 0) score += 5;
+  if ((rec.Note || '').trim()) score += 4;
+  if ((rec.ReplacementDoc || '').trim() && rec.ReplacementDoc !== 'ไม่มี') score += 3;
+  if (rec.Reason && rec.Reason !== 'อื่นๆโปรดระบุ') score += 3;
+  if (Number(rec.AffectedPatients) > 0) score += 2;
+  if ((rec.CalendarEventId || '').trim()) score += 2;
+  if (normalizeTimeType(rec) === 'both') score += 1;
+  return score;
+}
+
+export interface DuplicateAbsenceGroup {
+  key: string;
+  departmentId: string;
+  doctorName: string;
+  dateStart: string;
+  dateEnd: string;
+  records: AbsenceRecord[];
+  mergedRecord: AbsenceRecord;
+  removedIds: string[];
+}
+
+/**
+ * Merge a cluster of duplicate absence records into the single most complete record.
+ * Preserves the highest-scoring record's ID and enriches any blank fields from duplicates.
+ */
+export function mergeDuplicateGroup(records: ReadonlyArray<AbsenceRecord>): {
+  mergedRecord: AbsenceRecord;
+  removedIds: string[];
+} {
+  const sorted = [...records].sort((a, b) => {
+    const scoreDiff = scoreAbsenceCompleteness(b) - scoreAbsenceCompleteness(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    const tA = Date.parse(a.CreatedAt || '') || 0;
+    const tB = Date.parse(b.CreatedAt || '') || 0;
+    if (tA !== tB) return tB - tA;
+    return String(a.ID).localeCompare(String(b.ID));
+  });
+
+  const base = sorted[0];
+  const others = sorted.slice(1);
+  let merged: AbsenceRecord = { ...base };
+
+  for (const dup of others) {
+    const currSpec = (merged.Specialty || '').trim();
+    const dupSpec = (dup.Specialty || '').trim();
+    if ((!currSpec || currSpec === 'ทั่วไป' || currSpec === '-') && dupSpec && dupSpec !== 'ทั่วไป' && dupSpec !== '-') {
+      merged.Specialty = dupSpec;
+    }
+
+    if ((!merged.Reason || merged.Reason === 'อื่นๆโปรดระบุ') && dup.Reason && dup.Reason !== 'อื่นๆโปรดระบุ') {
+      merged.Reason = dup.Reason;
+    }
+
+    const currNote = (merged.Note || '').trim();
+    const dupNote = (dup.Note || '').trim();
+    if (!currNote && dupNote) {
+      merged.Note = dupNote;
+    } else if (currNote && dupNote && !currNote.includes(dupNote)) {
+      merged.Note = `${currNote} | ${dupNote}`;
+    }
+
+    if (!merged.ReplacementDoc && dup.ReplacementDoc && dup.ReplacementDoc !== 'ไม่มี') {
+      merged.ReplacementDoc = dup.ReplacementDoc;
+    }
+
+    const currQuota = Number(merged.WalkInQuota) || 0;
+    const dupQuota = Number(dup.WalkInQuota) || 0;
+    if (currQuota <= 0 && dupQuota > 0) {
+      merged.WalkInQuota = dupQuota;
+    }
+
+    const currAffected = Number(merged.AffectedPatients) || 0;
+    const dupAffected = Number(dup.AffectedPatients) || 0;
+    if (dupAffected > currAffected) {
+      merged.AffectedPatients = dupAffected;
+    }
+
+    if (!merged.CalendarEventId && dup.CalendarEventId) {
+      merged.CalendarEventId = dup.CalendarEventId;
+    }
+
+    if (dup.DateStart && (!merged.DateStart || dup.DateStart < merged.DateStart)) {
+      merged.DateStart = dup.DateStart;
+    }
+    const mergedEnd = merged.DateEnd && merged.DateEnd >= merged.DateStart ? merged.DateEnd : merged.DateStart;
+    const dupEnd = dup.DateEnd && dup.DateEnd >= dup.DateStart ? dup.DateEnd : dup.DateStart;
+    if (dupEnd && dupEnd > mergedEnd) {
+      merged.DateEnd = dupEnd;
+    }
+
+    const sM = normalizeTimeType(merged);
+    const sD = normalizeTimeType(dup);
+    if ((sM === 'in' && sD === 'out') || (sM === 'out' && sD === 'in') || sD === 'both') {
+      merged.TimeType = 'both';
+      merged.AllDay = true;
+      merged.TimeStart = '08:00';
+      merged.TimeEnd = '20:00';
+    }
+  }
+
+  // Canonicalize DoctorName spacing on the merged record (strip trailing parenthesized specialty if Specialty is set)
+  const cleanDoctor = normalizeDoctorName(merged.DoctorName);
+  merged.DoctorName = cleanDoctor;
+
+  return {
+    mergedRecord: merged,
+    removedIds: others.map((o) => o.ID),
+  };
+}
+
+/**
+ * Find all duplicate doctor absence groups across a list of records using connected components.
+ */
+export function findDuplicateAbsenceGroups(
+  records: ReadonlyArray<AbsenceRecord>
+): DuplicateAbsenceGroup[] {
+  const n = records.length;
+  if (n < 2) return [];
+
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]];
+      x = parent[x];
+    }
+    return x;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  for (let i = 0; i < n; i++) {
+    const a = records[i];
+    if (getDoctorComparisonKey(a.DoctorName) === '-') continue;
+    for (let j = i + 1; j < n; j++) {
+      if (isDuplicateDoctorAbsence(a, records[j])) {
+        union(i, j);
+      }
+    }
+  }
+
+  const buckets = new Map<number, AbsenceRecord[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const list = buckets.get(r) || [];
+    list.push(records[i]);
+    buckets.set(r, list);
+  }
+
+  const groups: DuplicateAbsenceGroup[] = [];
+  buckets.forEach((groupRecords) => {
+    if (groupRecords.length < 2) return;
+    const { mergedRecord, removedIds } = mergeDuplicateGroup(groupRecords);
+    const docKey = getDoctorComparisonKey(mergedRecord.DoctorName);
+    groups.push({
+      key: `${mergedRecord.DepartmentId}_${docKey}_${mergedRecord.DateStart}_${mergedRecord.ID}`,
+      departmentId: mergedRecord.DepartmentId,
+      doctorName: mergedRecord.DoctorName,
+      dateStart: mergedRecord.DateStart,
+      dateEnd: mergedRecord.DateEnd || mergedRecord.DateStart,
+      records: groupRecords,
+      mergedRecord,
+      removedIds,
+    });
+  });
+
+  groups.sort((a, b) => a.dateStart.localeCompare(b.dateStart) || a.doctorName.localeCompare(b.doctorName, 'th'));
+  return groups;
+}
+
+/**
+ * Deduplicate an array of absence records (used on batch imports).
+ */
+export function deduplicateAbsenceRecords(records: ReadonlyArray<AbsenceRecord>): {
+  records: AbsenceRecord[];
+  removedCount: number;
+} {
+  const groups = findDuplicateAbsenceGroups(records);
+  if (groups.length === 0) return { records: [...records], removedCount: 0 };
+
+  const mergedById = new Map<string, AbsenceRecord>();
+  const removedIds = new Set<string>();
+  for (const g of groups) {
+    mergedById.set(g.mergedRecord.ID, g.mergedRecord);
+    for (const rid of g.removedIds) {
+      removedIds.add(rid);
+    }
+  }
+
+  const result: AbsenceRecord[] = [];
+  for (const rec of records) {
+    if (removedIds.has(rec.ID)) continue;
+    result.push(mergedById.get(rec.ID) || rec);
+  }
+  return { records: result, removedCount: removedIds.size };
+}
+
 export interface QueueRecord {
   KeyDateDeptDoc: string;
   Date: string;

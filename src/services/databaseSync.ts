@@ -255,13 +255,40 @@ async function deleteJson(url: string): Promise<boolean> {
   }
 }
 
-export async function saveAbsenceRecord(record: AbsenceRecord): Promise<void> {
+export interface SaveAbsenceResult {
+  ok: boolean;
+  conflict?: boolean;
+  error?: string;
+}
+
+export async function saveAbsenceRecord(record: AbsenceRecord): Promise<SaveAbsenceResult> {
   if (activeProvider === 'supabase') {
-    const ok = await postJson('/api/db/absences', record);
-    if (ok) broadcastHospitalEvent('ABSENCE_SAVED', record);
-    return;
+    try {
+      const res = await fetch('/api/db/absences', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(record),
+      });
+      if (res.status === 409) {
+        const json = await res.json().catch(() => ({}));
+        return {
+          ok: false,
+          conflict: true,
+          error: json.error || 'พบชื่อแพทย์ซ้ำในวันและช่วงเวลาเดียวกัน',
+        };
+      }
+      if (!res.ok) {
+        return { ok: false, error: 'บันทึกข้อมูลไม่สำเร็จ' };
+      }
+      broadcastHospitalEvent('ABSENCE_SAVED', record);
+      return { ok: true };
+    } catch (err) {
+      console.warn('DB request failed (/api/db/absences):', err instanceof Error ? err.message : String(err));
+      return { ok: false, error: 'ไม่สามารถติดต่อเซิร์ฟเวอร์ได้' };
+    }
   }
   await saveAbsenceToFirestore(record);
+  return { ok: true };
 }
 
 export async function deleteAbsenceRecord(id: string): Promise<void> {

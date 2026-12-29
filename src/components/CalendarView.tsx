@@ -70,6 +70,10 @@ interface CalendarViewProps {
   onSyncWorkspace?: () => void;
   isSyncing?: boolean;
   hasCloudSync?: boolean;
+  duplicateGroupCount?: number;
+  duplicateRecordCount?: number;
+  duplicateEventIds?: Set<string>;
+  onOpenDuplicateResolver?: () => void;
 }
 
 const MONTH_NAMES_THAI = [
@@ -130,6 +134,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   onSyncWorkspace,
   isSyncing,
   hasCloudSync,
+  duplicateGroupCount = 0,
+  duplicateRecordCount = 0,
+  duplicateEventIds,
+  onOpenDuplicateResolver,
 }) => {
   // Mobile / Tablet Tab view mode: defaults to 'agenda-quota' so daily agenda & quotas appear FIRST
   const [mobileTab, setMobileTab] = useState<'agenda-quota' | 'calendar'>('agenda-quota');
@@ -944,6 +952,19 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     {specText}
                   </span>
                 )}
+                {duplicateEventIds?.has(evt.ID) && (
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenDuplicateResolver?.();
+                    }}
+                    className="inline-flex items-center gap-0.5 text-[10.5px] font-bold px-1.5 py-0 rounded bg-amber-100 text-amber-800 border border-amber-300 whitespace-nowrap shrink-0 cursor-pointer hover:bg-amber-200"
+                    title="ตรวจพบชื่อแพทย์ซ้ำในวันและเวลาเดียวกัน คลิกเพื่อรวม/แก้ไข"
+                  >
+                    <AlertTriangle className="w-2.5 h-2.5" />
+                    <span>ซ้ำ</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -1042,13 +1063,32 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   // - Single-doctor departments sit side-by-side (2-col on xl+) so MANY more departments fit at once
   // - Multi-doctor departments (> 1 doctor on the same day) span across and split into 2 left/right columns
   const renderGroupedAgendaList = (forceSingleCol = false) => (
-    <div
-      className={
-        forceSingleCol
-          ? 'space-y-2'
-          : 'grid grid-cols-1 xl:grid-cols-2 gap-2 items-start'
-      }
-    >
+    <div className="space-y-2">
+      {duplicateGroupCount > 0 && onOpenDuplicateResolver && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300/90 text-amber-900 shadow-2xs">
+          <div className="flex items-center gap-2 min-w-0 text-xs font-semibold">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+            <span className="truncate">
+              ตรวจพบรายชื่อแพทย์ซ้ำในวันและเวลาเดียวกัน <strong>{duplicateGroupCount} กลุ่ม</strong> ({duplicateRecordCount} รายการซ้ำ)
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenDuplicateResolver}
+            className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer shadow-2xs transition-colors"
+          >
+            ตรวจสอบและรวมข้อมูลซ้ำ
+          </button>
+        </div>
+      )}
+
+      <div
+        className={
+          forceSingleCol
+            ? 'space-y-2'
+            : 'grid grid-cols-1 xl:grid-cols-2 gap-2 items-start'
+        }
+      >
       {groupedAgendaEvents.map((group) => {
         const useTwoDoctorColumns = !forceSingleCol && group.items.length > 1;
         return (
@@ -1099,6 +1139,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           </div>
         );
       })}
+      </div>
     </div>
   );
 

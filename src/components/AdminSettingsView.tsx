@@ -13,6 +13,8 @@ import {
   Check,
   CalendarHeart,
   CalendarPlus,
+  AlertTriangle,
+  GitMerge,
 } from 'lucide-react';
 import { QueueRecord, Department, HolidayItem } from '../types';
 
@@ -30,6 +32,9 @@ interface AdminSettingsViewProps {
   onDeleteCustomHoliday: (id: string) => void;
   authPin: string;
   authName?: string;
+  duplicateGroupCount?: number;
+  duplicateRecordCount?: number;
+  onOpenDuplicateResolver?: () => void;
 }
 
 const SHORT_THAI_MONTHS = [
@@ -68,6 +73,9 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onDeleteCustomHoliday,
   authPin,
   authName,
+  duplicateGroupCount = 0,
+  duplicateRecordCount = 0,
+  onOpenDuplicateResolver,
 }) => {
   const [reasonsList, setReasonsList] = useState<string[]>([...reasons]);
   const [copiedCode, setCopiedCode] = useState(false);
@@ -280,6 +288,55 @@ function getEventsOptimized() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* LEFT COLUMN: Queue, Custom Hospital Holidays & Department management (7 cols) */}
         <div className="lg:col-span-7 space-y-6">
+          {/* Duplicate Doctor Cleanup Scanner */}
+          {onOpenDuplicateResolver && (
+            <div
+              className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs ${
+                duplicateGroupCount > 0
+                  ? 'bg-amber-50 border-amber-300'
+                  : 'bg-emerald-50/60 border-emerald-200'
+              }`}
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <div
+                  className={`p-2 rounded-lg text-white shrink-0 ${
+                    duplicateGroupCount > 0 ? 'bg-amber-600' : 'bg-emerald-600'
+                  }`}
+                >
+                  {duplicateGroupCount > 0 ? (
+                    <AlertTriangle className="w-4 h-4" />
+                  ) : (
+                    <GitMerge className="w-4 h-4" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <h3
+                    className={`font-bold text-sm ${
+                      duplicateGroupCount > 0 ? 'text-amber-900' : 'text-emerald-900'
+                    }`}
+                  >
+                    {duplicateGroupCount > 0
+                      ? `ตรวจพบรายชื่อแพทย์ซ้ำ ${duplicateGroupCount} กลุ่ม (${duplicateRecordCount} รายการซ้ำ)`
+                      : 'ไม่พบรายชื่อแพทย์ซ้ำซ้อนในฐานข้อมูล'}
+                  </h3>
+                  <p className="text-[11px] text-slate-600 mt-0.5">
+                    ระบบตรวจสอบชื่อแพทย์ที่ซ้ำกันในแผนก วัน และช่วงเวลาเดียวกันอัตโนมัติ และป้องกันการบันทึกซ้ำใหม่
+                  </p>
+                </div>
+              </div>
+              {duplicateGroupCount > 0 && (
+                <button
+                  type="button"
+                  onClick={onOpenDuplicateResolver}
+                  className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <GitMerge className="w-3.5 h-3.5" />
+                  <span>ตรวจสอบและรวมข้อมูลซ้ำ</span>
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Active Queues Management */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
             <div className="bg-slate-50 px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">

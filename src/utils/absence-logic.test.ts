@@ -11,6 +11,11 @@ import {
   isCriticalEvent,
   calculateNurseProductivity,
   getOperationalToday,
+  isDuplicateDoctorAbsence,
+  findConflictingDoctorAbsences,
+  findDuplicateAbsenceGroups,
+  deduplicateAbsenceRecords,
+  AbsenceRecord,
 } from './absence-logic.ts';
 
 test('deductQueueQuota decrements quota when available', () => {
@@ -132,4 +137,82 @@ test('calculateNurseProductivity aggregates total patients, averages, and shares
 test('getOperationalToday returns valid YYYY-MM-DD', () => {
   const todayStr = getOperationalToday();
   assert.match(todayStr, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+function makeRec(overrides: Partial<AbsenceRecord>): AbsenceRecord {
+  return {
+    ID: 'ABS-1',
+    DepartmentId: 'surgery',
+    DoctorName: 'นพ.กรรณกริช',
+    AllDay: true,
+    DateStart: '2026-12-29',
+    TimeStart: '08:00',
+    DateEnd: '2026-12-29',
+    TimeEnd: '20:00',
+    Reason: 'อื่นๆโปรดระบุ',
+    Note: '',
+    CreatedAt: '2026-12-29T01:00:00.000Z',
+    TimeType: 'both',
+    UpdatedBy: 'ศัลยกรรม',
+    Specialty: 'ทั่วไป',
+    ...overrides,
+  };
+}
+
+test('isDuplicateDoctorAbsence matches spacing, trailing specialty, overlapping date and shift', () => {
+  const a = makeRec({ ID: '1', DoctorName: 'นพ.กรรณกริช', Specialty: 'Vascular', TimeType: 'both' });
+  const b = makeRec({ ID: '2', DoctorName: 'นพ. กรรณกริช', Specialty: 'Vascular', TimeType: 'both' });
+  assert.equal(isDuplicateDoctorAbsence(a, b), true);
+
+  // Overlapping 'both' vs 'out'
+  const c = makeRec({ ID: '3', DoctorName: 'นพ.สิงหา', TimeType: 'out' });
+  const d = makeRec({ ID: '4', DoctorName: 'นพ.สิงหา (Breast)', TimeType: 'both' });
+  assert.equal(isDuplicateDoctorAbsence(c, d), true);
+
+  // Non-overlapping shifts ('in' vs 'out') are allowed
+  const morning = makeRec({ ID: '5', DoctorName: 'นพ.สิงหา', TimeType: 'in' });
+  const evening = makeRec({ ID: '6', DoctorName: 'นพ.สิงหา', TimeType: 'out' });
+  assert.equal(isDuplicateDoctorAbsence(morning, evening), false);
+
+  // Department-level unnamed records ('-') are NOT flagged as duplicate doctor names
+  const deptA = makeRec({ ID: '7', DoctorName: '-', Reason: 'จำกัดเคส walk-in' });
+  const deptB = makeRec({ ID: '8', DoctorName: '-', Reason: 'คลินิกปิดให้บริการ' });
+  assert.equal(isDuplicateDoctorAbsence(deptA, deptB), false);
+
+  // Different departments are NOT duplicates
+  const diffDept = makeRec({ ID: '9', DepartmentId: 'internal', DoctorName: 'นพ.กรรณกริช' });
+  assert.equal(isDuplicateDoctorAbsence(a, diffDept), false);
+});
+
+test('findConflictingDoctorAbsences excludes the record being edited', () => {
+  const existing = [
+    makeRec({ ID: 'ABS-10', DoctorName: 'นพ.กรรณกริช', TimeType: 'both' }),
+    makeRec({ ID: 'ABS-11', DoctorName: 'นพ.สิงหา', TimeType: 'out' }),
+  ];
+  assert.equal(findConflictingDoctorAbsences(existing[0], existing, 'ABS-10').length, 0);
+  assert.equal(findConflictingDoctorAbsences(makeRec({ ID: 'NEW', DoctorName: 'นพ.กรรณกริช', TimeType: 'in' }), existing).length, 1);
+});
+
+test('findDuplicateAbsenceGroups & deduplicateAbsenceRecords preserve most complete record', () => {
+  const records: AbsenceRecord[] = [
+    makeRec({ ID: 'K1', DoctorName: 'นพ.กรรณกริช', Specialty: 'Vascular', TimeType: 'both', CreatedAt: '2026-12-29T01:00:00Z' }),
+    makeRec({ ID: 'K2', DoctorName: 'นพ.กรรณกริช', Specialty: 'Vascular', TimeType: 'both', Note: 'ประชุม', CreatedAt: '2026-12-29T02:00:00Z' }),
+    makeRec({ ID: 'S1', DoctorName: 'นพ.สิงหา', Specialty: 'ทั่วไป', TimeType: 'out', Note: 'ลาทำธุระ', CreatedAt: '2026-12-29T01:00:00Z' }),
+    makeRec({ ID: 'S2', DoctorName: 'นพ.สิงหา', Specialty: 'Breast', TimeType: 'out', CreatedAt: '2026-12-29T02:00:00Z' }),
+    makeRec({ ID: 'OK', DoctorName: 'พญ.สมหญิง', Specialty: 'GI', TimeType: 'in' }),
+  ];
+
+  const groups = findDuplicateAbsenceGroups(records);
+  assert.equal(groups.length, 2);
+
+  const singhaGroup = groups.find((g) => g.doctorName.includes('สิงหา'));
+  assert.ok(singhaGroup);
+  assert.equal(singhaGroup.mergedRecord.ID, 'S2'); // Keeps S2 (has Breast specialty)
+  assert.equal(singhaGroup.mergedRecord.Specialty, 'Breast');
+  assert.equal(singhaGroup.mergedRecord.Note, 'ลาทำธุระ'); // Enriched note from S1
+  assert.deepEqual(singhaGroup.removedIds, ['S1']);
+
+  const deduped = deduplicateAbsenceRecords(records);
+  assert.equal(deduped.removedCount, 2);
+  assert.equal(deduped.records.length, 3);
 });

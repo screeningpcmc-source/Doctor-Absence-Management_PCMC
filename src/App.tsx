@@ -60,6 +60,10 @@ import {
   restoreQueueQuota,
   adjustAdminQueue,
   normalizeDoctorName,
+  findConflictingDoctorAbsences,
+  findDuplicateAbsenceGroups,
+  deduplicateAbsenceRecords,
+  type DuplicateAbsenceGroup,
 } from './utils/absence-logic';
 import { Header } from './components/Header';
 import { CalendarView } from './components/CalendarView';
@@ -71,6 +75,7 @@ import { AbsenceFormModal } from './components/AbsenceFormModal';
 import { EventDetailModal } from './components/EventDetailModal';
 import { PinLoginModal } from './components/PinLoginModal';
 import { GoogleConnectModal } from './components/GoogleConnectModal';
+import { DuplicateResolverModal } from './components/DuplicateResolverModal';
 
 export default function App() {
   const [currentView, setCurrentView] = useState<string>('calendar');
@@ -221,6 +226,23 @@ export default function App() {
   const [isDetailModalOpen, setIsDetailModalOpen] = useState(false);
   const [inspectingEvent, setInspectingEvent] = useState<AbsenceRecord | null>(null);
   const [isGoogleModalOpen, setIsGoogleModalOpen] = useState(false);
+  const [isDuplicateModalOpen, setIsDuplicateModalOpen] = useState(false);
+
+  // Detect any existing duplicate doctor absence records (same dept, doctor, overlapping date & shift)
+  const duplicateGroups = useMemo(() => findDuplicateAbsenceGroups(events), [events]);
+  const duplicateRecordCount = useMemo(
+    () => duplicateGroups.reduce((sum, g) => sum + g.removedIds.length, 0),
+    [duplicateGroups]
+  );
+  const duplicateEventIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const g of duplicateGroups) {
+      for (const rec of g.records) {
+        ids.add(rec.ID);
+      }
+    }
+    return ids;
+  }, [duplicateGroups]);
 
   // O(1) Department Map for constant-time lookups across views
   const deptMap = useMemo(() => {
@@ -581,9 +603,12 @@ export default function App() {
       walkInCounts?: WalkInCountRecord[];
       customHolidays?: HolidayItem[];
     }) => {
+      let removedDupCount = 0;
       if (imported.events && imported.events.length > 0) {
-        setEvents(imported.events);
-        localStorage.setItem('app_absence_events', JSON.stringify(imported.events));
+        const deduped = deduplicateAbsenceRecords(imported.events);
+        removedDupCount = deduped.removedCount;
+        setEvents(deduped.records);
+        localStorage.setItem('app_absence_events', JSON.stringify(deduped.records));
       }
       if (imported.queues && imported.queues.length > 0) {
         setQueues(imported.queues);
@@ -601,7 +626,12 @@ export default function App() {
         setCustomHolidays(normalized);
         saveCustomHolidaysToLocalStorage(normalized);
       }
-      showToast('นำเข้าข้อมูลสำเร็จเรียบร้อย', 'success');
+      showToast(
+        removedDupCount > 0
+          ? `นำเข้าข้อมูลสำเร็จ (รวมและตัดรายชื่อแพทย์ซ้ำอัตโนมัติ ${removedDupCount} รายการ)`
+          : 'นำเข้าข้อมูลสำเร็จเรียบร้อย',
+        'success'
+      );
     },
     [showToast]
   );
@@ -883,7 +913,20 @@ export default function App() {
     // 1. Identify prior record if this was an edit
     const prevRecord = editingEvent || eventsRef.current.find((e) => e.ID === record.ID);
 
+    // 1.5 Prevent duplicate doctor entries on overlapping date & shift
+    const conflicts = findConflictingDoctorAbsences(record, eventsRef.current, record.ID);
+    if (conflicts.length > 0) {
+      const existing = conflicts[0];
+      showToast(
+        `ไม่สามารถบันทึกซ้ำได้: พบ "${existing.DoctorName}" ในแผนก วัน และช่วงเวลาเดียวกันแล้ว กรุณาแก้ไขรายการเดิมแทน`,
+        'error'
+      );
+      return;
+    }
+
     // 2. Save/update events state & persist immediately
+    const eventsSnapshot = eventsRef.current;
+    const queuesSnapshot = queuesRef.current;
     setEvents((prev) => {
       const idx = prev.findIndex((e) => e.ID === record.ID);
       const next = idx !== -1 ? prev.map((e, i) => (i === idx ? record : e)) : [record, ...prev];
@@ -1069,7 +1112,20 @@ export default function App() {
     showToast('บันทึกข้อมูลเรียบร้อยแล้ว (อัปเดตโควตาและปฏิทินสัมพันธ์กันทันที)', 'success');
 
     // Save to primary database (Supabase or Firestore) for instant cross-device sync
-    saveAbsenceRecord(record).catch(() => {});
+    const saveRes = await saveAbsenceRecord(record);
+    if (!saveRes.ok && saveRes.conflict) {
+      setEvents(eventsSnapshot);
+      setQueues(queuesSnapshot);
+      try {
+        localStorage.setItem('app_absence_events', JSON.stringify(eventsSnapshot));
+        localStorage.setItem('app_queues', JSON.stringify(queuesSnapshot));
+      } catch {}
+      showToast(
+        saveRes.error || 'พบชื่อแพทย์ซ้ำในวันและช่วงเวลาเดียวกัน (ข้อมูลถูกบันทึกจากเครื่องอื่นแล้ว)',
+        'error'
+      );
+      return;
+    }
 
     // Asynchronously sync with Google Calendar / Apps Script in background
     const currentGasUrl = getSavedGASUrl();
@@ -1293,6 +1349,74 @@ export default function App() {
     [showToast]
   );
 
+  const handleResolveDuplicateGroups = useCallback(
+    async (groupsToResolve: DuplicateAbsenceGroup[]) => {
+      if (!groupsToResolve.length) return;
+      const activePin = authPinRef.current;
+      const activeName = authNameRef.current;
+      if (!activePin || !activeName) {
+        requirePin(() => handleResolveDuplicateGroups(groupsToResolve));
+        return;
+      }
+
+      const mergedById = new Map<string, AbsenceRecord>();
+      const removedIds = new Set<string>();
+      const removedRecords: AbsenceRecord[] = [];
+
+      for (const group of groupsToResolve) {
+        mergedById.set(group.mergedRecord.ID, group.mergedRecord);
+        for (const rId of group.removedIds) {
+          removedIds.add(rId);
+          const found = group.records.find((r) => r.ID === rId);
+          if (found) removedRecords.push(found);
+        }
+      }
+
+      // 1. Update local state immediately
+      setEvents((prev) => {
+        const next: AbsenceRecord[] = [];
+        for (const rec of prev) {
+          if (removedIds.has(rec.ID)) continue;
+          next.push(mergedById.get(rec.ID) || rec);
+        }
+        try {
+          localStorage.setItem('app_absence_events', JSON.stringify(next));
+        } catch {}
+        return next;
+      });
+
+      // 2. Persist merged keeper records and remove duplicate records in primary database
+      const saveTasks = Array.from(mergedById.values()).map((rec) =>
+        saveAbsenceRecord(rec).catch(() => ({ ok: false }))
+      );
+      const deleteTasks = Array.from(removedIds).map((id) =>
+        deleteAbsenceRecord(id).catch(() => {})
+      );
+      await Promise.all([...saveTasks, ...deleteTasks]);
+
+      // 3. Sync merged & deleted records to Google Sheets / GAS in background if configured
+      const currentGasUrl = getSavedGASUrl();
+      if (currentGasUrl) {
+        Array.from(mergedById.values()).forEach((rec) => {
+          saveAbsenceToGAS(currentGasUrl, rec).catch(() => {});
+        });
+        removedRecords.forEach((rec) => {
+          deleteAbsenceFromGAS(currentGasUrl, rec.ID, rec.CalendarEventId);
+        });
+      }
+
+      if (removedIds.size >= duplicateRecordCount) {
+        setIsDuplicateModalOpen(false);
+      }
+
+      showToast(
+        `รวมข้อมูลและลบรายการแพทย์ซ้ำเรียบร้อยแล้ว ${removedIds.size} รายการ`,
+        'success'
+      );
+    },
+    [requirePin, showToast, duplicateRecordCount]
+  );
+
   const handleShareLink = () => {
     const shareUrl = getShareableLink(gasUrl);
     navigator.clipboard.writeText(shareUrl);
@@ -1375,6 +1499,10 @@ export default function App() {
             onSyncWorkspace={handleSyncWorkspace}
             isSyncing={isSyncing}
             hasCloudSync={Boolean(gasUrl || googleUser)}
+            duplicateGroupCount={duplicateGroups.length}
+            duplicateRecordCount={duplicateRecordCount}
+            duplicateEventIds={duplicateEventIds}
+            onOpenDuplicateResolver={() => setIsDuplicateModalOpen(true)}
           />
         )}
 
@@ -1428,6 +1556,9 @@ export default function App() {
             onDeleteCustomHoliday={handleDeleteCustomHoliday}
             authPin={authPin}
             authName={authName}
+            duplicateGroupCount={duplicateGroups.length}
+            duplicateRecordCount={duplicateRecordCount}
+            onOpenDuplicateResolver={() => setIsDuplicateModalOpen(true)}
           />
         )}
       </main>
@@ -1451,10 +1582,15 @@ export default function App() {
         }}
         onSave={handleSaveEvent}
         onDelete={handleDeleteEvent}
+        onSwitchToEdit={(existingRecord) => {
+          setPresetFormOptions(null);
+          setEditingEvent(existingRecord);
+        }}
         initialData={editingEvent}
         presetOptions={presetFormOptions}
         departments={departments}
         reasons={reasons}
+        existingEvents={events}
         selectedDate={selectedDate}
         authName={authName}
       />
@@ -1496,6 +1632,19 @@ export default function App() {
         customHolidays={customHolidays}
         dbProvider={dbProvider}
         onImportData={handleImportData}
+      />
+
+      <DuplicateResolverModal
+        isOpen={isDuplicateModalOpen}
+        onClose={() => setIsDuplicateModalOpen(false)}
+        groups={duplicateGroups}
+        deptMap={deptMap}
+        onResolveGroup={(group) => handleResolveDuplicateGroups([group])}
+        onResolveAll={handleResolveDuplicateGroups}
+        onEditRecord={(rec) => {
+          setIsDuplicateModalOpen(false);
+          handleOpenEdit(rec);
+        }}
       />
 
       {/* Floating Toast Notification */}

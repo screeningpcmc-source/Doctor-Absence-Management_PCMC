@@ -448,6 +448,30 @@ async function startServer() {
   });
 
   // Upsert absence record
+  const getDoctorComparisonKeyServer = (name?: string): string => {
+    const norm = normalizeDoctorName(name);
+    if (norm === '-') return '-';
+    return norm.replace(/\s*\([^)]*\)\s*$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  };
+
+  const normalizeShiftServer = (timeType: string, allDay: boolean, timeStart: string, timeEnd: string): string => {
+    if (['in', 'out', 'out_weekend', 'both'].includes(timeType)) return timeType;
+    if (allDay) return 'in';
+    const st = timeStart.substring(0, 5);
+    const et = timeEnd.substring(0, 5);
+    if (st === '16:00' && et === '20:00') return 'out';
+    if (st === '08:00' && et === '12:00') return 'out_weekend';
+    if (st === '08:00' && et === '20:00') return 'both';
+    return 'in';
+  };
+
+  const shiftsOverlapServer = (a: string, b: string): boolean => {
+    if (a === b) return true;
+    if (a === 'both' && (b === 'in' || b === 'out')) return true;
+    if (b === 'both' && (a === 'in' || a === 'out')) return true;
+    return false;
+  };
+
   app.post('/api/db/absences', async (req: Request, res: Response) => {
     const supabase = requireSupabase(req, res);
     if (!supabase) return;
@@ -458,6 +482,38 @@ async function startServer() {
     }
 
     try {
+      const targetDocKey = getDoctorComparisonKeyServer(row.doctor_name);
+      if (targetDocKey !== '-') {
+        const { data: candidates, error: dupErr } = await supabase
+          .from('absence_records')
+          .select('id, doctor_name, date_start, date_end, time_type, all_day, time_start, time_end, specialty, reason')
+          .eq('department_id', row.department_id)
+          .neq('id', row.id)
+          .lte('date_start', row.date_end)
+          .gte('date_end', row.date_start);
+
+        if (!dupErr && Array.isArray(candidates)) {
+          const newShift = normalizeShiftServer(row.time_type, row.all_day, row.time_start, row.time_end);
+          const conflict = candidates.find((c) => {
+            const cRec = c as Record<string, unknown>;
+            if (getDoctorComparisonKeyServer(String(cRec.doctor_name || '')) !== targetDocKey) return false;
+            const cShift = normalizeShiftServer(
+              String(cRec.time_type || ''),
+              Boolean(cRec.all_day),
+              String(cRec.time_start || ''),
+              String(cRec.time_end || '')
+            );
+            return shiftsOverlapServer(newShift, cShift);
+          });
+          if (conflict) {
+            return res.status(409).json({
+              error: `พบชื่อแพทย์ซ้ำ (${row.doctor_name}) ในแผนก วัน และช่วงเวลาเดียวกันแล้ว กรุณาแก้ไขรายการเดิมแทน`,
+              conflictId: (conflict as Record<string, unknown>).id,
+            });
+          }
+        }
+      }
+
       const { error } = await supabase.from('absence_records').upsert(row, { onConflict: 'id' });
       if (error) {
         console.error('Supabase absence upsert error:', error.message);

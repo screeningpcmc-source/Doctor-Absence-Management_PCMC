@@ -1,16 +1,21 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   FileText,
-  Calendar,
-  Clock,
   ShieldAlert,
   Hash,
   Trash2,
+  AlertTriangle,
+  Edit3,
 } from 'lucide-react';
 import { AbsenceRecord, Department } from '../types';
 import { SUB_SPECIALTIES } from '../services/dataStorage';
-import { formatCanonicalDoctorName } from '../utils/absence-logic';
+import {
+  formatCanonicalDoctorName,
+  findConflictingDoctorAbsences,
+  normalizeTimeType,
+  normalizeDoctorName,
+} from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
 
 interface AbsenceFormModalProps {
@@ -18,10 +23,12 @@ interface AbsenceFormModalProps {
   onClose: () => void;
   onSave: (record: AbsenceRecord) => void;
   onDelete?: (id: string) => void;
+  onSwitchToEdit?: (record: AbsenceRecord) => void;
   initialData?: AbsenceRecord | null;
   presetOptions?: { departmentId?: string; reason?: string } | null;
   departments: Department[];
   reasons: string[];
+  existingEvents?: AbsenceRecord[];
   selectedDate: string;
   authName: string;
 }
@@ -31,10 +38,12 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   onClose,
   onSave,
   onDelete,
+  onSwitchToEdit,
   initialData,
   presetOptions,
   departments,
   reasons,
+  existingEvents = [],
   selectedDate,
   authName,
 }) => {
@@ -130,10 +139,56 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
     }
   }, [initialData, presetOptions, isOpen, selectedDate, departments, reasons]);
 
-  if (!isOpen) return null;
-
   const isWalkIn = reason === 'จำกัดเคส walk-in' || reason === 'ระบบโควตา Walk-in';
   const isClinicClosed = reason === 'คลินิกปิดให้บริการ';
+
+  const getShiftLabel = (evt: Partial<AbsenceRecord>): string => {
+    const s = normalizeTimeType(evt);
+    if (s === 'out') return 'นอกเวลา';
+    if (s === 'out_weekend') return 'นอกเวลา-เสาร์อาทิตย์';
+    if (s === 'both') return 'ใน/นอกเวลา';
+    return 'ในเวลา';
+  };
+
+  const deptDoctorSuggestions = useMemo(() => {
+    if (!deptId) return [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const evt of existingEvents) {
+      if (evt.DepartmentId !== deptId) continue;
+      const norm = normalizeDoctorName(evt.DoctorName);
+      if (norm === '-') continue;
+      const bare = norm.replace(/^(นพ\.|พญ\.|ทพ\.|ทญ\.)\s*/, '').trim();
+      if (bare && !seen.has(bare)) {
+        seen.add(bare);
+        list.push(bare);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b, 'th'));
+  }, [deptId, existingEvents]);
+
+  const conflictingEvents = useMemo(() => {
+    if (isClinicClosed) return [];
+    if (!deptId || !dateStart || !doctorName.trim()) return [];
+    const candidateDocName = formatCanonicalDoctorName(prefix, doctorName);
+    const effectiveEnd = dateEnd < dateStart ? dateStart : dateEnd;
+    return findConflictingDoctorAbsences(
+      {
+        DepartmentId: deptId,
+        DoctorName: candidateDocName,
+        DateStart: dateStart,
+        DateEnd: effectiveEnd,
+        TimeStart: timeStart,
+        TimeEnd: timeEnd,
+        TimeType: timeType,
+        AllDay: timeType === 'in' || timeType === 'both',
+      },
+      existingEvents,
+      initialData?.ID
+    );
+  }, [isClinicClosed, deptId, prefix, doctorName, dateStart, dateEnd, timeStart, timeEnd, timeType, existingEvents, initialData?.ID]);
+
+  if (!isOpen) return null;
 
   const handleTimeTypeChange = (val: string) => {
     setTimeType(val);
@@ -171,6 +226,14 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       finalDocName = '-';
     } else {
       finalDocName = formatCanonicalDoctorName(prefix, doctorName);
+    }
+
+    if (finalDocName !== '-' && conflictingEvents.length > 0) {
+      const first = conflictingEvents[0];
+      setFormError(
+        `ไม่สามารถบันทึกซ้ำได้: พบรายชื่อ "${first.DoctorName}" ในแผนก วันที่ และช่วงเวลา (${getShiftLabel(first)}) แล้ว กรุณากด "เปิดแก้ไขรายการเดิม" แทนครับ`
+      );
+      return;
     }
 
     const finalSpecialty = specialty === 'custom' ? customSpecialty.trim() || 'ทั่วไป' : specialty;
@@ -367,13 +430,66 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
                 </select>
                 <input
                   type="text"
+                  list="doctor-name-suggestions"
                   value={doctorName}
                   onChange={(e) => setDoctorName(e.target.value)}
                   placeholder="ชื่อ-นามสกุลแพทย์"
-                  className="flex-1 bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs font-bold text-slate-800 outline-none focus:border-teal-500"
+                  className={`flex-1 bg-slate-50 border rounded-lg p-2.5 text-xs font-bold text-slate-800 outline-none ${
+                    conflictingEvents.length > 0
+                      ? 'border-rose-400 bg-rose-50/40 focus:border-rose-500'
+                      : 'border-slate-200 focus:border-teal-500'
+                  }`}
                   required={!isWalkIn}
                 />
+                {deptDoctorSuggestions.length > 0 && (
+                  <datalist id="doctor-name-suggestions">
+                    {deptDoctorSuggestions.map((name) => (
+                      <option key={name} value={name} />
+                    ))}
+                  </datalist>
+                )}
               </div>
+
+              {conflictingEvents.length > 0 && (
+                <div className="mt-2 bg-rose-50 border border-rose-200 rounded-xl p-2.5 space-y-1.5">
+                  <div className="flex items-start gap-2 text-xs text-rose-800">
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                    <div className="min-w-0 flex-1">
+                      <p className="font-bold">พบชื่อแพทย์ซ้ำในวันและช่วงเวลาเดียวกัน (ไม่อนุญาตให้ลงซ้ำ)</p>
+                      <div className="mt-1 space-y-1">
+                        {conflictingEvents.slice(0, 3).map((evt) => (
+                          <div
+                            key={evt.ID}
+                            className="flex flex-wrap items-center justify-between gap-2 bg-white border border-rose-200/80 rounded-lg px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0 text-slate-700">
+                              <span className="font-semibold text-slate-900">{evt.DoctorName}</span>
+                              {evt.Specialty && evt.Specialty !== 'ทั่วไป' && (
+                                <span className="ml-1 text-slate-500">({evt.Specialty})</span>
+                              )}
+                              <span className="ml-1.5 text-slate-500">
+                                · {evt.DateStart === (evt.DateEnd || evt.DateStart) ? evt.DateStart : `${evt.DateStart}–${evt.DateEnd}`}
+                              </span>
+                              <span className="ml-1.5 text-rose-700 font-semibold">· {getShiftLabel(evt)}</span>
+                              <span className="ml-1.5 text-slate-500">· {evt.Reason}</span>
+                            </div>
+                            {onSwitchToEdit && (
+                              <button
+                                type="button"
+                                onClick={() => onSwitchToEdit(evt)}
+                                className="px-2 py-0.5 bg-teal-600 hover:bg-teal-700 text-white rounded text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>เปิดแก้ไขรายการเดิม</span>
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -584,9 +700,14 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold shadow-xs cursor-pointer"
+                disabled={conflictingEvents.length > 0}
+                className={`px-5 py-2 text-white rounded-lg text-xs font-bold shadow-xs transition-colors ${
+                  conflictingEvents.length > 0
+                    ? 'bg-slate-400 cursor-not-allowed'
+                    : 'bg-teal-600 hover:bg-teal-700 cursor-pointer'
+                }`}
               >
-                บันทึกส่งข้อมูล
+                {conflictingEvents.length > 0 ? 'พบรายชื่อซ้ำ (แก้ไขรายการเดิม)' : 'บันทึกส่งข้อมูล'}
               </button>
             </div>
           </div>
