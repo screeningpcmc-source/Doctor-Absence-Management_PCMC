@@ -64,6 +64,10 @@ import {
   findDuplicateAbsenceGroups,
   deduplicateAbsenceRecords,
   type DuplicateAbsenceGroup,
+  ALL_OPD_DEPT_ID,
+  OPD_CLOSED_REASON,
+  isOpdClosedRecord,
+  findConflictingOpdClosures,
 } from './utils/absence-logic';
 import { Header } from './components/Header';
 import { CalendarView } from './components/CalendarView';
@@ -142,7 +146,11 @@ export default function App() {
   const [reasons, setReasons] = useState<string[]>(() => {
     try {
       const saved = localStorage.getItem('app_reasons');
-      return saved ? JSON.parse(saved) : DEFAULT_REASONS;
+      const list: string[] = saved ? JSON.parse(saved) : DEFAULT_REASONS;
+      if (!list.includes(OPD_CLOSED_REASON)) {
+        return [OPD_CLOSED_REASON, ...list];
+      }
+      return list;
     } catch {
       return DEFAULT_REASONS;
     }
@@ -244,9 +252,17 @@ export default function App() {
     return ids;
   }, [duplicateGroups]);
 
-  // O(1) Department Map for constant-time lookups across views
+  // O(1) Department Map for constant-time lookups across views (including virtual all_opd for OPD closures)
   const deptMap = useMemo(() => {
     const map = new Map<string, Department>();
+    map.set(ALL_OPD_DEPT_ID, {
+      id: ALL_OPD_DEPT_ID,
+      name: 'ทุกแผนก (OPD)',
+      color: '#e11d48',
+      bg: '#fff1f2',
+      text: '#9f1239',
+      order: 0,
+    });
     for (const d of departments) {
       map.set(d.id, d);
     }
@@ -913,15 +929,26 @@ export default function App() {
     // 1. Identify prior record if this was an edit
     const prevRecord = editingEvent || eventsRef.current.find((e) => e.ID === record.ID);
 
-    // 1.5 Prevent duplicate doctor entries on overlapping date & shift
-    const conflicts = findConflictingDoctorAbsences(record, eventsRef.current, record.ID);
-    if (conflicts.length > 0) {
-      const existing = conflicts[0];
-      showToast(
-        `ไม่สามารถบันทึกซ้ำได้: พบ "${existing.DoctorName}" ในแผนก วัน และช่วงเวลาเดียวกันแล้ว กรุณาแก้ไขรายการเดิมแทน`,
-        'error'
-      );
-      return;
+    // 1.5 Prevent duplicate doctor entries or duplicate OPD closures on overlapping date & shift
+    if (isOpdClosedRecord(record)) {
+      const opdConflicts = findConflictingOpdClosures(record, eventsRef.current, record.ID);
+      if (opdConflicts.length > 0) {
+        showToast(
+          'ไม่สามารถบันทึกซ้ำได้: มีการแจ้ง OPD ปิดให้บริการช่วงวันที่และเวลาเดียวกันอยู่แล้ว',
+          'error'
+        );
+        return;
+      }
+    } else {
+      const conflicts = findConflictingDoctorAbsences(record, eventsRef.current, record.ID);
+      if (conflicts.length > 0) {
+        const existing = conflicts[0];
+        showToast(
+          `ไม่สามารถบันทึกซ้ำได้: พบ "${existing.DoctorName}" ในแผนก วัน และช่วงเวลาเดียวกันแล้ว กรุณาแก้ไขรายการเดิมแทน`,
+          'error'
+        );
+        return;
+      }
     }
 
     // 2. Save/update events state & persist immediately
@@ -1503,6 +1530,9 @@ export default function App() {
             duplicateRecordCount={duplicateRecordCount}
             duplicateEventIds={duplicateEventIds}
             onOpenDuplicateResolver={() => setIsDuplicateModalOpen(true)}
+            onOpenOpdClosureModal={() =>
+              handleOpenAdd({ departmentId: ALL_OPD_DEPT_ID, reason: OPD_CLOSED_REASON })
+            }
           />
         )}
 
@@ -1559,6 +1589,12 @@ export default function App() {
             duplicateGroupCount={duplicateGroups.length}
             duplicateRecordCount={duplicateRecordCount}
             onOpenDuplicateResolver={() => setIsDuplicateModalOpen(true)}
+            events={events}
+            onOpenOpdClosureModal={() =>
+              handleOpenAdd({ departmentId: ALL_OPD_DEPT_ID, reason: OPD_CLOSED_REASON })
+            }
+            onEditEvent={handleOpenEdit}
+            onDeleteEvent={handleDeleteEvent}
           />
         )}
       </main>

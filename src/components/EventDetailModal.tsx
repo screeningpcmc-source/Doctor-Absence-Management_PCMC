@@ -54,13 +54,16 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
 
   const isWalkIn = event.Reason === 'จำกัดเคส walk-in' || event.Reason === 'ระบบโควตา Walk-in';
   const isClinicClosed = event.Reason === 'คลินิกปิดให้บริการ';
+  const isOpdClosed = event.Reason === 'OPD ปิดให้บริการ' || event.DepartmentId === 'all_opd';
 
-  const baseDoctorTitle = isClinicClosed
+  const baseDoctorTitle = isOpdClosed
+    ? 'OPD ปิดให้บริการ (ทุกแผนก)'
+    : isClinicClosed
     ? 'คลินิกปิดให้บริการ'
     : isWalkIn && (!event.DoctorName || event.DoctorName === '-')
     ? 'ระบบโควตา Walk-in (ระดับแผนก)'
     : event.DoctorName || '-';
-  const doctorTitle = specText ? `${baseDoctorTitle} (${specText})` : baseDoctorTitle;
+  const doctorTitle = !isOpdClosed && specText ? `${baseDoctorTitle} (${specText})` : baseDoctorTitle;
 
   const formatThaiDate = (dStr: string) => {
     if (!dStr) return '';

@@ -15,8 +15,16 @@ import {
   CalendarPlus,
   AlertTriangle,
   GitMerge,
+  Ban,
+  Edit3,
 } from 'lucide-react';
-import { QueueRecord, Department, HolidayItem } from '../types';
+import { AbsenceRecord, QueueRecord, Department, HolidayItem } from '../types';
+import {
+  BUILT_IN_SPECIAL_OPD_CLOSURES,
+  RECURRING_OPD_CLOSURE_RULES,
+  isOpdClosedRecord,
+  getOpdClosureShiftLabel,
+} from '../utils/absence-logic';
 
 interface AdminSettingsViewProps {
   queues: QueueRecord[];
@@ -35,6 +43,10 @@ interface AdminSettingsViewProps {
   duplicateGroupCount?: number;
   duplicateRecordCount?: number;
   onOpenDuplicateResolver?: () => void;
+  events?: AbsenceRecord[];
+  onOpenOpdClosureModal?: () => void;
+  onEditEvent?: (record: AbsenceRecord) => void;
+  onDeleteEvent?: (id: string) => void;
 }
 
 const SHORT_THAI_MONTHS = [
@@ -76,7 +88,14 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   duplicateGroupCount = 0,
   duplicateRecordCount = 0,
   onOpenDuplicateResolver,
+  events = [],
+  onOpenOpdClosureModal,
+  onEditEvent,
+  onDeleteEvent,
 }) => {
+  const customOpdClosures = events
+    .filter((e) => isOpdClosedRecord(e))
+    .sort((a, b) => a.DateStart.localeCompare(b.DateStart));
   const [reasonsList, setReasonsList] = useState<string[]>([...reasons]);
   const [copiedCode, setCopiedCode] = useState(false);
   const [deptsList, setDeptsList] = useState<Department[]>([...departments]);
@@ -336,6 +355,130 @@ function getEventsOptimized() {
               )}
             </div>
           )}
+
+          {/* OPD Full Closure Schedule Management */}
+          <div className="bg-white rounded-2xl shadow-xs border border-rose-200 overflow-hidden">
+            <div className="bg-rose-50 px-5 py-3.5 border-b border-rose-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="bg-rose-600 p-2 rounded-lg text-white shrink-0">
+                  <Ban className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-rose-950 text-sm">
+                    OPD ปิดให้บริการ (ประจำปี &amp; กำหนดเพิ่ม)
+                  </h3>
+                  <p className="text-[11px] text-rose-700">
+                    ครอบคลุมทั้งในเวลา นอกเวลา และใน/นอกเวลาราชการทั้งหมด
+                  </p>
+                </div>
+              </div>
+              {onOpenOpdClosureModal && (
+                <button
+                  type="button"
+                  onClick={onOpenOpdClosureModal}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 shadow-2xs"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>แจ้ง OPD ปิดให้บริการ</span>
+                </button>
+              )}
+            </div>
+
+            <div className="p-4 space-y-2.5 text-xs">
+              <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider">
+                กำหนดการปิดประจำปีอัตโนมัติ &amp; ช่วงพิเศษปีนี้
+              </div>
+              <div className="space-y-1.5">
+                {BUILT_IN_SPECIAL_OPD_CLOSURES.map((sp) => (
+                  <div
+                    key={sp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-rose-50/70 border border-rose-200 rounded-xl px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold text-rose-900">{sp.title}</div>
+                      <div className="text-[11px] text-rose-700">
+                        {formatThaiDateLabel(sp.dateStart)} – {formatThaiDateLabel(sp.dateEnd)} ·{' '}
+                        {getOpdClosureShiftLabel(sp.timeType)}
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-rose-600 text-white whitespace-nowrap">
+                      ใช้งานปีนี้
+                    </span>
+                  </div>
+                ))}
+
+                {RECURRING_OPD_CLOSURE_RULES.map((rule) => (
+                  <div
+                    key={rule.key}
+                    className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-800">{rule.title}</div>
+                      <div className="text-[11px] text-slate-500">
+                        {rule.dateLabel} · {getOpdClosureShiftLabel(rule.timeType)}
+                      </div>
+                    </div>
+                    <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 whitespace-nowrap">
+                      อัตโนมัติทุกปี
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {customOpdClosures.length > 0 && (
+                <>
+                  <div className="text-[11px] font-bold text-slate-500 uppercase tracking-wider pt-2">
+                    รายการแจ้งปิด OPD เพิ่มเติม / แก้ไขเอง ({customOpdClosures.length})
+                  </div>
+                  <div className="space-y-1.5">
+                    {customOpdClosures.map((rec) => (
+                      <div
+                        key={rec.ID}
+                        className="flex items-center justify-between gap-2 bg-white border border-rose-200/80 rounded-xl px-3 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-slate-900 truncate">
+                            {formatThaiDateLabel(rec.DateStart)}
+                            {rec.DateEnd && rec.DateEnd !== rec.DateStart
+                              ? ` – ${formatThaiDateLabel(rec.DateEnd)}`
+                              : ''}
+                            <span className="ml-2 text-[11px] font-semibold text-rose-700">
+                              ({getOpdClosureShiftLabel(rec)})
+                            </span>
+                          </div>
+                          {rec.Note && (
+                            <div className="text-[11px] text-slate-500 truncate">{rec.Note}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onEditEvent && (
+                            <button
+                              type="button"
+                              onClick={() => onEditEvent(rec)}
+                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                              title="แก้ไข"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {onDeleteEvent && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteEvent(rec.ID)}
+                              className="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 cursor-pointer"
+                              title="ลบ"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
 
           {/* Active Queues Management */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">

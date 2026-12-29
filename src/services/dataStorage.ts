@@ -28,6 +28,7 @@ export const ADMIN_PIN = '4217';
 export const SCREENING_PIN = '4000';
 
 export const DEFAULT_REASONS = [
+  'OPD ปิดให้บริการ',
   'คลินิกปิดให้บริการ',
   'งดรับ walk-in',
   'จำกัดเคส walk-in',

@@ -97,15 +97,188 @@ export function doTimeShiftsOverlap(
   return false;
 }
 
+export const ALL_OPD_DEPT_ID = 'all_opd';
+export const OPD_CLOSED_REASON = 'OPD ปิดให้บริการ';
+
+export function isOpdClosedRecord(evt: Partial<AbsenceRecord>): boolean {
+  return evt.Reason === OPD_CLOSED_REASON || evt.DepartmentId === ALL_OPD_DEPT_ID;
+}
+
+export function getOpdClosureShiftLabel(shiftOrEvt: string | Partial<AbsenceRecord>): string {
+  const shift = typeof shiftOrEvt === 'string' ? shiftOrEvt : normalizeTimeType(shiftOrEvt);
+  if (shift === 'in') return 'ในเวลาราชการ';
+  if (shift === 'out') return 'นอกเวลาราชการ';
+  if (shift === 'out_weekend') return 'นอกเวลา-เสาร์อาทิตย์';
+  if (shift === 'both') return 'ในและนอกเวลาราชการทั้งหมด';
+  return 'ในเวลาราชการ';
+}
+
+export const BUILT_IN_SPECIAL_OPD_CLOSURES: ReadonlyArray<{
+  id: string;
+  title: string;
+  dateStart: string;
+  dateEnd: string;
+  timeType: 'in' | 'out' | 'out_weekend' | 'both';
+  note: string;
+}> = [
+  {
+    id: 'OPD-BUILTIN-NY-2026-2027',
+    title: 'ปิดให้บริการช่วงเทศกาลขึ้นปีใหม่ 2569–2570',
+    dateStart: '2026-12-31',
+    dateEnd: '2027-01-03',
+    timeType: 'both',
+    note: 'ปิดให้บริการในและนอกเวลาราชการทั้งหมด ตั้งแต่วันที่ 31 ธันวาคม 2569 ถึงวันที่ 3 มกราคม 2570',
+  },
+];
+
+export const RECURRING_OPD_CLOSURE_RULES: ReadonlyArray<{
+  key: string;
+  title: string;
+  dateLabel: string;
+  timeType: 'both';
+}> = [
+  {
+    key: 'new_year',
+    title: 'เทศกาลขึ้นปีใหม่ (ประจำปี)',
+    dateLabel: '31 ธันวาคม – 2 มกราคม ของทุกปี',
+    timeType: 'both',
+  },
+  {
+    key: 'songkran',
+    title: 'เทศกาลสงกรานต์ (ประจำปี)',
+    dateLabel: '13 – 15 เมษายน ของทุกปี',
+    timeType: 'both',
+  },
+];
+
+function buildBuiltInClosureRecord(params: {
+  id: string;
+  dateStart: string;
+  dateEnd: string;
+  timeType: 'in' | 'out' | 'out_weekend' | 'both';
+  note: string;
+}): AbsenceRecord {
+  const isAll = params.timeType === 'both' || params.timeType === 'in';
+  return {
+    ID: params.id,
+    DepartmentId: ALL_OPD_DEPT_ID,
+    DoctorName: '-',
+    AllDay: isAll,
+    DateStart: params.dateStart,
+    TimeStart: params.timeType === 'out' ? '16:00' : '08:00',
+    DateEnd: params.dateEnd,
+    TimeEnd: params.timeType === 'out' || params.timeType === 'both' ? '20:00' : params.timeType === 'out_weekend' ? '12:00' : '15:59',
+    Reason: OPD_CLOSED_REASON,
+    Note: params.note,
+    CreatedAt: '2026-01-01T00:00:00.000Z',
+    TimeType: params.timeType,
+    UpdatedBy: 'ตารางปิดประจำปีอัตโนมัติ',
+    Specialty: 'OPD ทั้งหมด',
+  };
+}
+
+/**
+ * Resolve built-in OPD closure (special year override first, then annual recurring New Year & Songkran).
+ */
+export function getBuiltInOpdClosureForDate(dateStr: string): AbsenceRecord | null {
+  if (!dateStr || dateStr.length < 10) return null;
+
+  for (const sp of BUILT_IN_SPECIAL_OPD_CLOSURES) {
+    if (dateStr >= sp.dateStart && dateStr <= sp.dateEnd) {
+      return buildBuiltInClosureRecord({
+        id: sp.id,
+        dateStart: sp.dateStart,
+        dateEnd: sp.dateEnd,
+        timeType: sp.timeType,
+        note: sp.note,
+      });
+    }
+  }
+
+  const year = Number(dateStr.slice(0, 4));
+  const mmdd = dateStr.slice(5, 10);
+
+  if (mmdd === '12-31') {
+    return buildBuiltInClosureRecord({
+      id: `OPD-BUILTIN-NY-${year}-${year + 1}`,
+      dateStart: `${year}-12-31`,
+      dateEnd: `${year + 1}-01-02`,
+      timeType: 'both',
+      note: `ปิดให้บริการประจำปีช่วงเทศกาลขึ้นปีใหม่ (31 ธ.ค. ${year + 543} – 2 ม.ค. ${year + 1 + 543})`,
+    });
+  }
+
+  if (mmdd === '01-01' || mmdd === '01-02') {
+    return buildBuiltInClosureRecord({
+      id: `OPD-BUILTIN-NY-${year - 1}-${year}`,
+      dateStart: `${year - 1}-12-31`,
+      dateEnd: `${year}-01-02`,
+      timeType: 'both',
+      note: `ปิดให้บริการประจำปีช่วงเทศกาลขึ้นปีใหม่ (31 ธ.ค. ${year - 1 + 543} – 2 ม.ค. ${year + 543})`,
+    });
+  }
+
+  if (mmdd === '04-13' || mmdd === '04-14' || mmdd === '04-15') {
+    return buildBuiltInClosureRecord({
+      id: `OPD-BUILTIN-SONGKRAN-${year}`,
+      dateStart: `${year}-04-13`,
+      dateEnd: `${year}-04-15`,
+      timeType: 'both',
+      note: `ปิดให้บริการประจำปีช่วงเทศกาลสงกรานต์ (13 – 15 เม.ย. ${year + 543})`,
+    });
+  }
+
+  return null;
+}
+
+/**
+ * Effective OPD closure records for a given date.
+ * Explicit saved DB records override built-in recurring defaults on that date.
+ */
+export function getEffectiveOpdClosuresForDate(
+  dateStr: string,
+  events: ReadonlyArray<AbsenceRecord>
+): AbsenceRecord[] {
+  const custom = events.filter(
+    (e) =>
+      isOpdClosedRecord(e) &&
+      e.DateStart <= dateStr &&
+      (e.DateEnd || e.DateStart) >= dateStr
+  );
+  if (custom.length > 0) return custom;
+  const builtIn = getBuiltInOpdClosureForDate(dateStr);
+  return builtIn ? [builtIn] : [];
+}
+
+/**
+ * Check if a candidate OPD closure overlaps with existing saved OPD closure records on date & shift.
+ */
+export function findConflictingOpdClosures(
+  candidate: Partial<AbsenceRecord>,
+  existingRecords: ReadonlyArray<AbsenceRecord>,
+  excludeId?: string
+): AbsenceRecord[] {
+  if (!isOpdClosedRecord(candidate) || !candidate.DateStart) return [];
+  return existingRecords.filter((rec) => {
+    if (excludeId && rec.ID === excludeId) return false;
+    if (!isOpdClosedRecord(rec)) return false;
+    if (!doDateRangesOverlap(candidate.DateStart || '', candidate.DateEnd, rec.DateStart || '', rec.DateEnd)) {
+      return false;
+    }
+    return doTimeShiftsOverlap(candidate, rec);
+  });
+}
+
 /**
  * Check if two absence records represent the same doctor in the same department
  * on overlapping date(s) and overlapping shift(s).
- * Department-level / clinic-closed records (DoctorName === '-') are excluded.
+ * Department-level / clinic-closed / OPD-closed records are excluded.
  */
 export function isDuplicateDoctorAbsence(
   a: Partial<AbsenceRecord>,
   b: Partial<AbsenceRecord>
 ): boolean {
+  if (isOpdClosedRecord(a) || isOpdClosedRecord(b)) return false;
   if (!a.DepartmentId || !b.DepartmentId || a.DepartmentId !== b.DepartmentId) return false;
   const keyA = getDoctorComparisonKey(a.DoctorName);
   const keyB = getDoctorComparisonKey(b.DoctorName);
@@ -409,6 +582,8 @@ export const TIME_SHIFT_FILTER_OPTIONS: ReadonlyArray<{
 export function matchesTimeFilter(evt: Partial<AbsenceRecord>, filter: TimeShiftFilter): boolean {
   if (filter === 'all') return true;
   const shift = normalizeTimeType(evt);
+  // OPD full closure ('both' = ในและนอกเวลาราชการทั้งหมด) covers every shift including weekends/holidays
+  if (isOpdClosedRecord(evt) && shift === 'both') return true;
   if (filter === 'in') return shift === 'in' || shift === 'both';
   if (filter === 'out') return shift === 'out' || shift === 'both';
   if (filter === 'out_weekend') return shift === 'out_weekend';
@@ -504,6 +679,7 @@ export function getReasonCategory(reason: string): 'emergency' | 'planned' | 'ac
  */
 export function isCriticalEvent(evt: Partial<AbsenceRecord>): boolean {
   return (
+    evt.Reason === OPD_CLOSED_REASON ||
     evt.Reason === 'คลินิกปิดให้บริการ' ||
     evt.Reason === 'งดรับ walk-in' ||
     evt.Reason === 'จำกัดเคส walk-in' ||

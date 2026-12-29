@@ -15,6 +15,11 @@ import {
   findConflictingDoctorAbsences,
   findDuplicateAbsenceGroups,
   deduplicateAbsenceRecords,
+  getBuiltInOpdClosureForDate,
+  getEffectiveOpdClosuresForDate,
+  findConflictingOpdClosures,
+  OPD_CLOSED_REASON,
+  ALL_OPD_DEPT_ID,
   AbsenceRecord,
 } from './absence-logic.ts';
 
@@ -215,4 +220,65 @@ test('findDuplicateAbsenceGroups & deduplicateAbsenceRecords preserve most compl
   const deduped = deduplicateAbsenceRecords(records);
   assert.equal(deduped.removedCount, 2);
   assert.equal(deduped.records.length, 3);
+});
+
+test('OPD built-in closures cover annual New Year/Songkran and extended 2569-2570 New Year', () => {
+  // Extended 2026-12-31 to 2027-01-03 (including Sat 2 Jan & Sun 3 Jan)
+  const ny2027Jan3 = getBuiltInOpdClosureForDate('2027-01-03');
+  assert.ok(ny2027Jan3);
+  assert.equal(ny2027Jan3.Reason, OPD_CLOSED_REASON);
+  assert.equal(ny2027Jan3.DateStart, '2026-12-31');
+  assert.equal(ny2027Jan3.DateEnd, '2027-01-03');
+  assert.equal(ny2027Jan3.TimeType, 'both');
+  // Full OPD closure matches ALL shift filters including out_weekend
+  assert.equal(matchesTimeFilter(ny2027Jan3, 'in'), true);
+  assert.equal(matchesTimeFilter(ny2027Jan3, 'out'), true);
+  assert.equal(matchesTimeFilter(ny2027Jan3, 'out_weekend'), true);
+  assert.equal(matchesTimeFilter(ny2027Jan3, 'all'), true);
+
+  // Regular annual New Year in another year (e.g., 2027-12-31 to 2028-01-02)
+  const ny2028 = getBuiltInOpdClosureForDate('2028-01-02');
+  assert.ok(ny2028);
+  assert.equal(ny2028.DateStart, '2027-12-31');
+  assert.equal(ny2028.DateEnd, '2028-01-02');
+  assert.equal(getBuiltInOpdClosureForDate('2028-01-03'), null);
+
+  // Regular annual Songkran (13-15 April every year)
+  const songkran = getBuiltInOpdClosureForDate('2027-04-14');
+  assert.ok(songkran);
+  assert.equal(songkran.DateStart, '2027-04-13');
+  assert.equal(songkran.DateEnd, '2027-04-15');
+  assert.equal(getBuiltInOpdClosureForDate('2027-04-16'), null);
+
+  // Custom saved DB record overrides built-in default
+  const customOverride = makeRec({
+    ID: 'OPD-CUSTOM-1',
+    DepartmentId: ALL_OPD_DEPT_ID,
+    DoctorName: '-',
+    Reason: OPD_CLOSED_REASON,
+    DateStart: '2027-04-14',
+    DateEnd: '2027-04-14',
+    TimeType: 'in',
+    Note: 'ปิดเฉพาะในเวลา',
+  });
+  const effective = getEffectiveOpdClosuresForDate('2027-04-14', [customOverride]);
+  assert.equal(effective.length, 1);
+  assert.equal(effective[0].ID, 'OPD-CUSTOM-1');
+  assert.equal(effective[0].TimeType, 'in');
+
+  // Overlapping OPD closure conflict check
+  assert.equal(
+    findConflictingOpdClosures(
+      { ...customOverride, ID: 'OPD-CUSTOM-2', TimeType: 'both' },
+      [customOverride]
+    ).length,
+    1
+  );
+  assert.equal(
+    findConflictingOpdClosures(
+      { ...customOverride, ID: 'OPD-CUSTOM-3', TimeType: 'out' },
+      [customOverride]
+    ).length,
+    0
+  );
 });

@@ -13,8 +13,13 @@ import { SUB_SPECIALTIES } from '../services/dataStorage';
 import {
   formatCanonicalDoctorName,
   findConflictingDoctorAbsences,
+  findConflictingOpdClosures,
   normalizeTimeType,
   normalizeDoctorName,
+  ALL_OPD_DEPT_ID,
+  OPD_CLOSED_REASON,
+  isOpdClosedRecord,
+  getOpdClosureShiftLabel,
 } from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
 
@@ -93,8 +98,9 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
     setFormError('');
 
     if (initialData) {
-      setDeptId(initialData.DepartmentId || '');
-      setReason(initialData.Reason || '');
+      const initIsOpd = isOpdClosedRecord(initialData);
+      setDeptId(initIsOpd ? ALL_OPD_DEPT_ID : initialData.DepartmentId || '');
+      setReason(initIsOpd ? OPD_CLOSED_REASON : initialData.Reason || '');
 
       let rawDoc = initialData.DoctorName || '';
       if (rawDoc.startsWith('นพ.') || rawDoc.startsWith('พญ.') || rawDoc.startsWith('ทพ.') || rawDoc.startsWith('ทญ.')) {
@@ -107,11 +113,11 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
 
       setSpecialty(initialData.Specialty || 'ทั่วไป');
       setCustomSpecialty('');
-      setTimeType(initialData.TimeType || 'in');
+      setTimeType(initialData.TimeType || (initIsOpd ? 'both' : 'in'));
       setDateStart(initialData.DateStart || selectedDate);
       setTimeStart(initialData.TimeStart ? initialData.TimeStart.substring(0, 5) : '08:00');
       setDateEnd(initialData.DateEnd || selectedDate);
-      setTimeEnd(initialData.TimeEnd ? initialData.TimeEnd.substring(0, 5) : '16:00');
+      setTimeEnd(initialData.TimeEnd ? initialData.TimeEnd.substring(0, 5) : initIsOpd ? '20:00' : '16:00');
       setWalkInQuota(initialData.WalkInQuota ? String(initialData.WalkInQuota) : '');
       setAffectedPatients(initialData.AffectedPatients ? String(initialData.AffectedPatients) : '0');
       setReplacementDoc(initialData.ReplacementDoc || '');
@@ -119,17 +125,28 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setNotificationStatus(initialData.NotificationStatus || 'โทรแจ้งสำเร็จทั้งหมด');
       setNote(initialData.Note || '');
     } else {
-      setDeptId(presetOptions?.departmentId || departments[0]?.id || 'internal');
-      setReason(presetOptions?.reason || reasons[0] || 'ลาพักผ่อนส่วนตัว');
+      const presetIsOpd =
+        presetOptions?.reason === OPD_CLOSED_REASON ||
+        presetOptions?.departmentId === ALL_OPD_DEPT_ID;
+      setDeptId(
+        presetIsOpd
+          ? ALL_OPD_DEPT_ID
+          : presetOptions?.departmentId || departments[0]?.id || 'internal'
+      );
+      setReason(
+        presetIsOpd
+          ? OPD_CLOSED_REASON
+          : presetOptions?.reason || reasons[0] || 'ลาพักผ่อนส่วนตัว'
+      );
       setPrefix('นพ.');
       setDoctorName('');
-      setSpecialty('ทั่วไป');
+      setSpecialty(presetIsOpd ? 'OPD ทั้งหมด' : 'ทั่วไป');
       setCustomSpecialty('');
-      setTimeType('in');
+      setTimeType(presetIsOpd ? 'both' : 'in');
       setDateStart(selectedDate);
       setTimeStart('08:00');
       setDateEnd(selectedDate);
-      setTimeEnd('16:00');
+      setTimeEnd(presetIsOpd ? '20:00' : '16:00');
       setWalkInQuota('');
       setAffectedPatients('0');
       setReplacementDoc('');
@@ -139,8 +156,9 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
     }
   }, [initialData, presetOptions, isOpen, selectedDate, departments, reasons]);
 
-  const isWalkIn = reason === 'จำกัดเคส walk-in' || reason === 'ระบบโควตา Walk-in';
-  const isClinicClosed = reason === 'คลินิกปิดให้บริการ';
+  const isOpdClosed = reason === OPD_CLOSED_REASON;
+  const isWalkIn = !isOpdClosed && (reason === 'จำกัดเคส walk-in' || reason === 'ระบบโควตา Walk-in');
+  const isClinicClosed = !isOpdClosed && reason === 'คลินิกปิดให้บริการ';
 
   const getShiftLabel = (evt: Partial<AbsenceRecord>): string => {
     const s = normalizeTimeType(evt);
@@ -169,9 +187,28 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
 
   const conflictingEvents = useMemo(() => {
     if (isClinicClosed) return [];
+    const effectiveEnd = dateEnd < dateStart ? dateStart : dateEnd;
+    if (isOpdClosed) {
+      if (!dateStart) return [];
+      const excludeId = initialData?.ID?.startsWith('OPD-BUILTIN-') ? undefined : initialData?.ID;
+      return findConflictingOpdClosures(
+        {
+          DepartmentId: ALL_OPD_DEPT_ID,
+          DoctorName: '-',
+          Reason: OPD_CLOSED_REASON,
+          DateStart: dateStart,
+          DateEnd: effectiveEnd,
+          TimeStart: timeStart,
+          TimeEnd: timeEnd,
+          TimeType: timeType,
+          AllDay: timeType === 'in' || timeType === 'both',
+        },
+        existingEvents,
+        excludeId
+      );
+    }
     if (!deptId || !dateStart || !doctorName.trim()) return [];
     const candidateDocName = formatCanonicalDoctorName(prefix, doctorName);
-    const effectiveEnd = dateEnd < dateStart ? dateStart : dateEnd;
     return findConflictingDoctorAbsences(
       {
         DepartmentId: deptId,
@@ -186,7 +223,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       existingEvents,
       initialData?.ID
     );
-  }, [isClinicClosed, deptId, prefix, doctorName, dateStart, dateEnd, timeStart, timeEnd, timeType, existingEvents, initialData?.ID]);
+  }, [isOpdClosed, isClinicClosed, deptId, prefix, doctorName, dateStart, dateEnd, timeStart, timeEnd, timeType, existingEvents, initialData?.ID]);
 
   if (!isOpen) return null;
 
@@ -207,6 +244,23 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
     }
   };
 
+  const handleReasonChange = (nextReason: string) => {
+    setReason(nextReason);
+    if (nextReason === OPD_CLOSED_REASON) {
+      setDeptId(ALL_OPD_DEPT_ID);
+      setSpecialty('OPD ทั้งหมด');
+      setDoctorName('');
+      if (timeType === 'in' && !initialData) {
+        setTimeType('both');
+        setTimeStart('08:00');
+        setTimeEnd('20:00');
+      }
+    } else if (deptId === ALL_OPD_DEPT_ID) {
+      setDeptId(departments[0]?.id || 'internal');
+      setSpecialty('ทั่วไป');
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError('');
@@ -214,13 +268,13 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setFormError('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนบันทึกข้อมูล');
       return;
     }
-    if (!deptId) {
+    if (!isOpdClosed && !deptId) {
       setFormError('กรุณาเลือกแผนก');
       return;
     }
 
     let finalDocName = '';
-    if (isClinicClosed) {
+    if (isOpdClosed || isClinicClosed) {
       finalDocName = '-';
     } else if (isWalkIn && !doctorName.trim()) {
       finalDocName = '-';
@@ -228,19 +282,30 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       finalDocName = formatCanonicalDoctorName(prefix, doctorName);
     }
 
-    if (finalDocName !== '-' && conflictingEvents.length > 0) {
+    if (conflictingEvents.length > 0) {
       const first = conflictingEvents[0];
       setFormError(
-        `ไม่สามารถบันทึกซ้ำได้: พบรายชื่อ "${first.DoctorName}" ในแผนก วันที่ และช่วงเวลา (${getShiftLabel(first)}) แล้ว กรุณากด "เปิดแก้ไขรายการเดิม" แทนครับ`
+        isOpdClosed
+          ? `ไม่สามารถบันทึกซ้ำได้: มีการแจ้ง OPD ปิดให้บริการช่วงวันที่และเวลา (${getOpdClosureShiftLabel(first)}) อยู่แล้ว`
+          : `ไม่สามารถบันทึกซ้ำได้: พบรายชื่อ "${first.DoctorName}" ในแผนก วันที่ และช่วงเวลา (${getShiftLabel(first)}) แล้ว กรุณากด "เปิดแก้ไขรายการเดิม" แทนครับ`
       );
       return;
     }
 
-    const finalSpecialty = specialty === 'custom' ? customSpecialty.trim() || 'ทั่วไป' : specialty;
+    const finalSpecialty = isOpdClosed
+      ? 'OPD ทั้งหมด'
+      : specialty === 'custom'
+      ? customSpecialty.trim() || 'ทั่วไป'
+      : specialty;
+
+    const isEditingBuiltIn = Boolean(initialData?.ID?.startsWith('OPD-BUILTIN-'));
+    const generatedId = isOpdClosed
+      ? `OPD-${Date.now().toString().slice(-6)}`
+      : `ABS-${Date.now().toString().slice(-6)}`;
 
     const record: AbsenceRecord = {
-      ID: initialData?.ID || `ABS-${Date.now().toString().slice(-6)}`,
-      DepartmentId: deptId,
+      ID: initialData?.ID && !isEditingBuiltIn ? initialData.ID : generatedId,
+      DepartmentId: isOpdClosed ? ALL_OPD_DEPT_ID : deptId,
       DoctorName: finalDocName,
       AllDay: timeType === 'in' || timeType === 'both',
       DateStart: dateStart,
@@ -254,10 +319,10 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       TimeType: timeType,
       UpdatedBy: authName || 'เจ้าหน้าที่',
       WalkInQuota: isWalkIn ? (walkInQuota ? parseInt(walkInQuota, 10) : 8) : '',
-      AffectedPatients: affectedPatients,
-      ReplacementDoc: replacementDoc.trim(),
-      PatientManagement: patientManagement,
-      NotificationStatus: notificationStatus,
+      AffectedPatients: isOpdClosed ? '0' : affectedPatients,
+      ReplacementDoc: isOpdClosed ? '' : replacementDoc.trim(),
+      PatientManagement: isOpdClosed ? 'ปิดให้บริการทุกคลินิก' : patientManagement,
+      NotificationStatus: isOpdClosed ? 'ประกาศแจ้งปิดให้บริการ' : notificationStatus,
       Specialty: finalSpecialty,
     };
 
@@ -273,20 +338,61 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 bg-slate-900/60 backdrop-blur-xs overflow-y-auto">
       <div className="bg-white rounded-2xl shadow-xl w-full max-w-2xl overflow-hidden my-6 border border-slate-200">
-        <div className="bg-teal-700 px-5 py-3.5 flex items-center justify-between text-white">
+        <div className={`${isOpdClosed ? 'bg-rose-700' : 'bg-teal-700'} px-5 py-3.5 flex items-center justify-between text-white transition-colors`}>
           <div className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-teal-200" />
+            <FileText className="w-5 h-5 text-white/80" />
             <h3 className="font-bold text-base">
-              {initialData ? 'แก้ไขข้อมูลการงดออกตรวจ' : 'ลงทะเบียนแพทย์งดออกตรวจ / จำกัดโควตา'}
+              {isOpdClosed
+                ? initialData
+                  ? 'แก้ไขการแจ้ง OPD ปิดให้บริการ'
+                  : 'แจ้ง OPD ปิดให้บริการ (ทุกแผนก)'
+                : initialData
+                ? 'แก้ไขข้อมูลการงดออกตรวจ'
+                : 'ลงทะเบียนแพทย์งดออกตรวจ / จำกัดโควตา'}
             </h3>
           </div>
-          <button onClick={onClose} className="p-1 hover:bg-white/20 rounded-lg text-white transition-colors">
+          <button onClick={onClose} className="p-1 hover:bg-white/20 rounded-lg text-white transition-colors cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 md:p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-          {/* 1. Department */}
+          {/* Quick Mode Switcher */}
+          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+            <button
+              type="button"
+              onClick={() => {
+                if (isOpdClosed) handleReasonChange(reasons.find((r) => r !== OPD_CLOSED_REASON) || 'ลาพักผ่อนส่วนตัว');
+              }}
+              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                !isOpdClosed ? 'bg-white text-teal-800 shadow-2xs' : 'text-slate-500 hover:text-slate-700'
+              }`}
+            >
+              แพทย์งดตรวจ / โควตารายแผนก
+            </button>
+            <button
+              type="button"
+              onClick={() => handleReasonChange(OPD_CLOSED_REASON)}
+              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                isOpdClosed ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-500 hover:text-rose-700'
+              }`}
+            >
+              OPD ปิดให้บริการ (ทุกแผนก)
+            </button>
+          </div>
+
+          {/* 1. Department (hidden when OPD closed = all departments) */}
+          {isOpdClosed ? (
+            <div className="bg-rose-50 border border-rose-200 rounded-xl p-3 flex items-start gap-2.5 text-xs text-rose-900">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div className="leading-relaxed">
+                <p className="font-bold">ครอบคลุมทุกแผนก OPD (ทั้งคลินิกปกติและคลินิกพิเศษ Premium)</p>
+                <p className="text-rose-700 text-[11px] mt-0.5">
+                  ค่าเริ่มต้นปิดประจำปี: 31 ธ.ค.–2 ม.ค. และ 13–15 เม.ย. ของทุกปี (ปีใหม่ 2569–2570 ปิด 31 ธ.ค. 2569–3 ม.ค. 2570) หากบันทึกวันทับซ้อน ระบบจะยึดค่าที่บันทึกใหม่นี้เป็นหลัก
+                </p>
+              </div>
+            </div>
+          ) : (
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
               1. แผนกที่สังกัด <span className="text-rose-500">*</span>
@@ -337,8 +443,10 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* 2. Reason & Specialty */}
+          {!isOpdClosed && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
@@ -346,7 +454,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
               </label>
               <select
                 value={reason}
-                onChange={(e) => setReason(e.target.value)}
+                onChange={(e) => handleReasonChange(e.target.value)}
                 className="w-full bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-lg p-2.5 font-bold outline-none focus:border-teal-500 cursor-pointer"
                 required
               >
@@ -388,6 +496,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
               </div>
             </div>
           </div>
+          )}
 
           {/* Quota box if walk-in */}
           {isWalkIn && (
@@ -412,7 +521,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
           )}
 
           {/* 3. Doctor Name */}
-          {!isClinicClosed && (
+          {!isClinicClosed && !isOpdClosed && (
             <div>
               <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
                 3. ชื่อแพทย์ผู้รับผิดชอบ {isWalkIn ? '(หรือเว้นว่างเพื่อระบุระดับแผนก)' : <span className="text-rose-500">*</span>}
@@ -496,20 +605,22 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
           {/* 4. Shift & Dates */}
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              4. ระบุประเภทเวลาปฏิบัติงาน
+              {isOpdClosed ? 'เลือกช่วงเวลาที่ OPD ปิดให้บริการ' : '4. ระบุประเภทเวลาปฏิบัติงาน'}
             </label>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
               {[
-                { id: 'in', label: 'ในเวลาปกติ' },
-                { id: 'out', label: 'นอกเวลา จ-ศ' },
-                { id: 'out_weekend', label: 'นอกเวลา ส-อา' },
-                { id: 'both', label: 'ในและนอกเวลา' },
+                { id: 'in', label: isOpdClosed ? 'ในเวลาราชการ' : 'ในเวลาปกติ' },
+                { id: 'out', label: isOpdClosed ? 'นอกเวลาราชการ' : 'นอกเวลา จ-ศ' },
+                { id: 'out_weekend', label: isOpdClosed ? 'นอกเวลา ส-อา/วันหยุด' : 'นอกเวลา ส-อา' },
+                { id: 'both', label: isOpdClosed ? 'ในและนอกเวลาทั้งหมด' : 'ในและนอกเวลา' },
               ].map((shift) => (
                 <label
                   key={shift.id}
                   className={`flex items-center gap-1.5 p-2 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
                     timeType === shift.id
-                      ? 'border-teal-500 bg-teal-50 text-teal-800'
+                      ? isOpdClosed
+                        ? 'border-rose-500 bg-rose-50 text-rose-800'
+                        : 'border-teal-500 bg-teal-50 text-teal-800'
                       : 'border-slate-200 bg-white text-slate-600'
                   }`}
                 >
@@ -518,7 +629,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
                     name="shift"
                     checked={timeType === shift.id}
                     onChange={() => handleTimeTypeChange(shift.id)}
-                    className="accent-teal-600"
+                    className={isOpdClosed ? 'accent-rose-600' : 'accent-teal-600'}
                   />
                   <span>{shift.label}</span>
                 </label>
@@ -568,7 +679,8 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
             )}
           </div>
 
-          {/* 5. Impact Control */}
+          {/* 5. Impact Control (only for doctor/clinic absences) */}
+          {!isOpdClosed && (
           <div className="border border-teal-100 bg-teal-50/20 p-3.5 rounded-xl space-y-3">
             <div className="flex items-center gap-1.5 text-xs font-bold text-teal-900 border-b border-teal-100/60 pb-1.5">
               <ShieldAlert className="w-4 h-4 text-teal-600" />
@@ -631,17 +743,36 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
               </div>
             </div>
           </div>
+          )}
 
           {/* 6. Note */}
           <div>
             <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-              หมายเหตุเพิ่มเติม
+              {isOpdClosed ? 'เหตุผล / รายละเอียดการปิดให้บริการ OPD' : 'หมายเหตุเพิ่มเติม'}
             </label>
+            {isOpdClosed && (
+              <div className="flex flex-wrap gap-1.5 mb-2">
+                {[
+                  'ปิดให้บริการช่วงเทศกาลขึ้นปีใหม่',
+                  'ปิดให้บริการช่วงเทศกาลสงกรานต์',
+                  'ปิดให้บริการกรณีพิเศษของโรงพยาบาล',
+                ].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setNote(preset)}
+                    className="text-[11px] font-medium px-2 py-0.5 rounded-md bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 cursor-pointer"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
+            )}
             <textarea
               rows={2}
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="รายละเอียดข้อมูลผู้ป่วย หรือบันทึกข้อความประสานงาน..."
+              placeholder={isOpdClosed ? 'เช่น ปิดให้บริการช่วงเทศกาลปีใหม่ 31 ธ.ค. – 3 ม.ค. เปิดเฉพาะห้องฉุกเฉิน ER' : 'รายละเอียดข้อมูลผู้ป่วย หรือบันทึกข้อความประสานงาน...'}
               className="w-full bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-xs outline-none focus:border-teal-500"
             ></textarea>
           </div>

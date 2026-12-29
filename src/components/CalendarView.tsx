@@ -41,6 +41,9 @@ import {
   getDefaultTimeShiftFilter,
   TIME_SHIFT_FILTER_OPTIONS,
   type TimeShiftFilter,
+  isOpdClosedRecord,
+  getEffectiveOpdClosuresForDate,
+  getOpdClosureShiftLabel,
 } from '../utils/absence-logic';
 
 interface CalendarViewProps {
@@ -74,6 +77,7 @@ interface CalendarViewProps {
   duplicateRecordCount?: number;
   duplicateEventIds?: Set<string>;
   onOpenDuplicateResolver?: () => void;
+  onOpenOpdClosureModal?: () => void;
 }
 
 const MONTH_NAMES_THAI = [
@@ -138,6 +142,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
   duplicateRecordCount = 0,
   duplicateEventIds,
   onOpenDuplicateResolver,
+  onOpenOpdClosureModal,
 }) => {
   // Mobile / Tablet Tab view mode: defaults to 'agenda-quota' so daily agenda & quotas appear FIRST
   const [mobileTab, setMobileTab] = useState<'agenda-quota' | 'calendar'>('agenda-quota');
@@ -465,10 +470,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return list;
   }, [queues, selectedDate, selectedDeptFilter, selectedTimeFilter, events, deptMap, normalizedQuery]);
 
+  // Effective OPD closures for the selected date (explicit DB overrides win over recurring defaults)
+  const activeOpdClosures = useMemo(() => {
+    const closures = getEffectiveOpdClosuresForDate(selectedDate, events);
+    return closures.filter((c) => matchesTimeFilter(c, selectedTimeFilter));
+  }, [selectedDate, events, selectedTimeFilter]);
+
   // Daily agenda events filtered by selectedDate, department, time shift, and live search query
+  // (excludes full-OPD closure banners so they appear prominently at the top instead of inside a single dept)
   const agendaEvents = useMemo(() => {
     return events
       .filter((e) => {
+        if (isOpdClosedRecord(e)) return false;
         const inRange = e.DateStart <= selectedDate && (e.DateEnd || e.DateStart) >= selectedDate;
         if (!inRange) return false;
         if (selectedDeptFilter !== 'all' && e.DepartmentId !== selectedDeptFilter) return false;
@@ -634,6 +647,10 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         {calendarDays.map((cell) => {
           const dayEvents = eventsByDate.get(cell.dateStr) || [];
           const holiday = holidaysByDate.get(cell.dateStr);
+          const opdClosures = getEffectiveOpdClosuresForDate(cell.dateStr, events).filter((c) =>
+            matchesTimeFilter(c, selectedTimeFilter)
+          );
+          const isOpdDayClosed = opdClosures.length > 0;
           const isSelected = cell.dateStr === selectedDate;
           const isToday = cell.dateStr === operationalToday;
           const hasWalkInEvent = dayEvents.some(
@@ -649,7 +666,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               type="button"
               onClick={() => onSelectDate(cell.dateStr)}
               title={
-                holiday
+                isOpdDayClosed
+                  ? `${formatThaiDate(cell.dateStr)} — OPD ปิดให้บริการ (${getOpdClosureShiftLabel(opdClosures[0])})`
+                  : holiday
                   ? `${formatThaiDate(cell.dateStr)} — ${holiday.title}`
                   : `${formatThaiDate(cell.dateStr)}${dayEvents.length > 0 ? ` (${dayEvents.length} รายการ)` : ''}`
               }
@@ -657,7 +676,11 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 compact ? 'h-8 text-xs' : 'h-11 sm:h-12 text-xs sm:text-sm'
               } ${
                 isSelected
-                  ? 'bg-[#0d5c54] text-white font-bold shadow-xs'
+                  ? isOpdDayClosed
+                    ? 'bg-rose-700 text-white font-bold shadow-xs'
+                    : 'bg-[#0d5c54] text-white font-bold shadow-xs'
+                  : isOpdDayClosed
+                  ? 'bg-rose-100/90 text-rose-800 font-bold ring-1 ring-rose-300 hover:bg-rose-200/80'
                   : isToday
                   ? 'bg-[#e6f4f1] text-[#0d5c54] font-bold ring-1 ring-[#0d5c54]/40'
                   : holiday
@@ -672,11 +695,13 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               }`}
             >
               <span>{cell.dayNumber}</span>
-              {dayEvents.length > 0 && (
+              {(dayEvents.length > 0 || isOpdDayClosed) && (
                 <span
                   className={`w-1.5 h-1.5 rounded-full mt-0.5 ${
                     isSelected
                       ? 'bg-white'
+                      : isOpdDayClosed
+                      ? 'bg-rose-600'
                       : hasWalkInEvent
                       ? 'bg-[#0d5c54]'
                       : 'bg-rose-500'
@@ -1059,11 +1084,66 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     );
   };
 
+  // Reusable OPD Closure Banner (shown prominently when OPD is closed on selectedDate)
+  const renderOpdClosureBanner = () => {
+    if (activeOpdClosures.length === 0) return null;
+    return (
+      <div className="space-y-1.5 mb-2">
+        {activeOpdClosures.map((closure) => {
+          const isBuiltIn = closure.ID.startsWith('OPD-BUILTIN-');
+          return (
+            <div
+              key={closure.ID}
+              className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-2xs"
+              style={{ borderLeftWidth: '5px', borderLeftColor: '#e11d48' }}
+            >
+              <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                <div className="w-7 h-7 rounded-lg bg-rose-600 text-white flex items-center justify-center shrink-0 mt-0.5">
+                  <Ban className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-sm font-extrabold text-rose-900">
+                      OPD ปิดให้บริการ
+                    </span>
+                    <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-600 text-white whitespace-nowrap">
+                      {getOpdClosureShiftLabel(closure)}
+                    </span>
+                    {isBuiltIn && (
+                      <span className="text-[10.5px] font-semibold px-1.5 py-0.5 rounded bg-white border border-rose-200 text-rose-700 whitespace-nowrap">
+                        กำหนดการประจำ
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-xs text-rose-800 mt-0.5 leading-snug">
+                    {closure.Note || `ปิดให้บริการทุกแผนกตั้งแต่วันที่ ${formatThaiDate(closure.DateStart)} ถึง ${formatThaiDate(closure.DateEnd || closure.DateStart)}`}
+                  </div>
+                </div>
+              </div>
+
+              {onEditEvent && (
+                <button
+                  type="button"
+                  onClick={() => onEditEvent(closure)}
+                  className="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100 border border-rose-300 text-rose-800 text-xs font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  <span>{isBuiltIn ? 'ปรับเปลี่ยน' : 'แก้ไข'}</span>
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   // Reusable Grouped Department Absence List:
   // - Single-doctor departments sit side-by-side (2-col on xl+) so MANY more departments fit at once
   // - Multi-doctor departments (> 1 doctor on the same day) span across and split into 2 left/right columns
   const renderGroupedAgendaList = (forceSingleCol = false) => (
     <div className="space-y-2">
+      {renderOpdClosureBanner()}
       {duplicateGroupCount > 0 && onOpenDuplicateResolver && (
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 border border-amber-300/90 text-amber-900 shadow-2xs">
           <div className="flex items-center gap-2 min-w-0 text-xs font-semibold">
@@ -1152,7 +1232,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       TIME_SHIFT_FILTER_OPTIONS.find((opt) => opt.value === selectedTimeFilter)?.label || '';
 
     return (
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-slate-400 flex flex-col items-center justify-center">
+      <div className="space-y-2">
+        {renderOpdClosureBanner()}
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-8 text-center text-slate-400 flex flex-col items-center justify-center">
         {holiday && !hasActiveFilters ? (
           <>
             <div className="text-3xl mb-2">{holiday.isCustom ? '🏥' : '🎌'}</div>
@@ -1216,6 +1298,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             </div>
           </>
         )}
+        </div>
       </div>
     );
   };
@@ -1822,6 +1905,18 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     )}
                   </div>
 
+                  {onOpenOpdClosureModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenOpdClosureModal}
+                      className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                      title="แจ้งวัน OPD ปิดให้บริการเพิ่มเติม"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>แจ้ง OPD ปิด</span>
+                    </button>
+                  )}
+
                   {onOpenAddModal && (
                     <button
                       type="button"
@@ -2031,7 +2126,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               }`}
             >
               {calendarDays.map((cell, idx) => {
-                const rawDayEvents = eventsByDate.get(cell.dateStr) || [];
+                const rawDayEvents = (eventsByDate.get(cell.dateStr) || []).filter(
+                  (e) => !isOpdClosedRecord(e)
+                );
                 const dayEvents = normalizedQuery
                   ? rawDayEvents.filter((e) => {
                       const dptName = deptMap.get(e.DepartmentId)?.name || e.DepartmentId;
@@ -2041,10 +2138,14 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     })
                   : rawDayEvents;
                 const holiday = holidaysByDate.get(cell.dateStr);
+                const cellOpdClosures = getEffectiveOpdClosuresForDate(cell.dateStr, events).filter((c) =>
+                  matchesTimeFilter(c, selectedTimeFilter)
+                );
+                const isOpdDayClosed = cellOpdClosures.length > 0;
                 const isSelected = cell.dateStr === selectedDate;
                 const isToday = cell.dateStr === operationalToday;
-                const maxChips = calendarDays.length > 35 ? 3 : 4;
-                const visibleEvents = dayEvents.slice(0, maxChips);
+                const maxChips = (calendarDays.length > 35 ? 3 : 4) - (isOpdDayClosed ? 1 : 0);
+                const visibleEvents = dayEvents.slice(0, Math.max(1, maxChips));
                 const overflowCount = dayEvents.length - visibleEvents.length;
 
                 return (
@@ -2059,6 +2160,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     } ${
                       isSelected
                         ? 'bg-[#e6f4f1]/60 ring-2 ring-inset ring-[#0d5c54]'
+                        : isOpdDayClosed
+                        ? 'bg-rose-100/65 hover:bg-rose-100/90'
                         : !cell.isCurrentMonth
                         ? 'bg-slate-50/70 text-slate-400'
                         : holiday
@@ -2080,8 +2183,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                             ? 'bg-white text-[#0d5c54] font-extrabold border border-[#0d5c54]/40'
                             : !cell.isCurrentMonth
                             ? 'text-slate-400 font-normal'
-                            : holiday || cell.isSun
-                            ? 'text-rose-600 font-bold'
+                            : isOpdDayClosed || holiday || cell.isSun
+                            ? 'text-rose-700 font-bold'
                             : cell.isSat
                             ? 'text-indigo-600 font-bold'
                             : 'text-slate-800 font-bold'
@@ -2096,6 +2199,25 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                         </span>
                       )}
                     </div>
+
+                    {isOpdDayClosed && (
+                      <div
+                        title={cellOpdClosures[0].Note || 'OPD ปิดให้บริการ'}
+                        className="text-[10px] font-extrabold text-white bg-rose-600 rounded px-1.5 py-0.5 truncate shrink-0 flex items-center gap-1"
+                      >
+                        <Ban className="w-2.5 h-2.5 shrink-0" />
+                        <span className="truncate">
+                          OPD ปิด
+                          {normalizeTimeType(cellOpdClosures[0]) === 'both'
+                            ? 'ทั้งหมด'
+                            : normalizeTimeType(cellOpdClosures[0]) === 'in'
+                            ? ' (ในเวลา)'
+                            : normalizeTimeType(cellOpdClosures[0]) === 'out'
+                            ? ' (นอกเวลา)'
+                            : ' (ส-อา)'}
+                        </span>
+                      </div>
+                    )}
 
                     {holiday && (
                       <div
