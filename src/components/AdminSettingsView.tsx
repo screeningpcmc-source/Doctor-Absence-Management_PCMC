@@ -24,6 +24,8 @@ import {
   RECURRING_OPD_CLOSURE_RULES,
   isOpdClosedRecord,
   getOpdClosureShiftLabel,
+  REGULAR_DAILY_DEPT_QUOTAS,
+  normalizeDoctorName,
 } from '../utils/absence-logic';
 
 interface AdminSettingsViewProps {
@@ -47,6 +49,8 @@ interface AdminSettingsViewProps {
   onOpenOpdClosureModal?: () => void;
   onEditEvent?: (record: AbsenceRecord) => void;
   onDeleteEvent?: (id: string) => void;
+  onSetDeptDailyQuota?: (date: string, deptId: string, newMaxQuota: number) => void;
+  onResetDeptDailyQuota?: (date: string, deptId: string) => void;
 }
 
 const SHORT_THAI_MONTHS = [
@@ -92,7 +96,10 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onOpenOpdClosureModal,
   onEditEvent,
   onDeleteEvent,
+  onSetDeptDailyQuota,
+  onResetDeptDailyQuota,
 }) => {
+  const [dailyQuotaDrafts, setDailyQuotaDrafts] = useState<Record<string, string>>({});
   const customOpdClosures = events
     .filter((e) => isOpdClosedRecord(e))
     .sort((a, b) => a.DateStart.localeCompare(b.DateStart));
@@ -477,6 +484,134 @@ function getEventsOptimized() {
                   </div>
                 </>
               )}
+            </div>
+          </div>
+
+          {/* Standing Daily In-Hours Department Walk-in Quotas (obs: 10, gyn: 15) */}
+          <div className="bg-white rounded-2xl shadow-xs border border-teal-200 overflow-hidden">
+            <div className="bg-teal-50/70 px-5 py-3.5 border-b border-teal-100 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="bg-teal-600 p-2 rounded-lg text-white shrink-0">
+                  <Users className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-900 text-sm">
+                    โควตา Walk-in ประจำวัน (ในเวลาราชการ)
+                  </h3>
+                  <p className="text-[11px] text-slate-600">
+                    ไม่แสดงบนรายชื่อแพทย์ที่งดออกตรวจ · แสดงเฉพาะในส่วนโควตาคิวแพทย์เท่านั้น
+                  </p>
+                </div>
+              </div>
+              <span className="bg-white text-teal-800 text-xs font-bold px-2.5 py-1 rounded-full border border-teal-200 tabular-nums">
+                {selectedDate}
+              </span>
+            </div>
+
+            <div className="p-4 space-y-2.5">
+              {REGULAR_DAILY_DEPT_QUOTAS.map((rule) => {
+                const dpt = deptMap.get(rule.departmentId) || {
+                  id: rule.departmentId,
+                  name: rule.label.replace(/^แผนก/, ''),
+                  color: '#0d9488',
+                  bg: '#f0fdfa',
+                  text: '#0f766e',
+                };
+                const existingQueue = queues.find(
+                  (q) =>
+                    q.Date === selectedDate &&
+                    q.DepartmentId === rule.departmentId &&
+                    normalizeDoctorName(q.DoctorName) === '-'
+                );
+                const currentMax = existingQueue ? existingQueue.MaxQuota : rule.defaultMaxQuota;
+                const currentRemaining = existingQueue ? existingQueue.CurrentQuota : rule.defaultMaxQuota;
+                const isOverridden = existingQueue && existingQueue.MaxQuota !== rule.defaultMaxQuota;
+                const draftVal =
+                  dailyQuotaDrafts[rule.departmentId] !== undefined
+                    ? dailyQuotaDrafts[rule.departmentId]
+                    : String(currentMax);
+
+                return (
+                  <div
+                    key={rule.departmentId}
+                    className="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    style={{ borderLeftWidth: '4px', borderLeftColor: dpt.color }}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span
+                          className="text-xs font-bold px-2 py-0.5 rounded"
+                          style={{ backgroundColor: dpt.bg, color: dpt.text }}
+                        >
+                          {rule.label}
+                        </span>
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          ค่ามาตรฐาน: {rule.defaultMaxQuota} คิว/วัน
+                        </span>
+                        {isOverridden && (
+                          <span className="text-[10.5px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200">
+                            ปรับเปลี่ยนเฉพาะวันนี้
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-xs text-slate-500 mt-1 tabular-nums">
+                        คงเหลือวันที่เลือก: <strong className="text-slate-900">{currentRemaining}</strong> / {currentMax} คิว
+                      </div>
+                    </div>
+
+                    {onSetDeptDailyQuota && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <input
+                          type="number"
+                          min="0"
+                          max="999"
+                          value={draftVal}
+                          onChange={(e) =>
+                            setDailyQuotaDrafts((prev) => ({
+                              ...prev,
+                              [rule.departmentId]: e.target.value,
+                            }))
+                          }
+                          className="w-16 bg-white border border-slate-300 rounded-lg px-2 py-1 text-xs font-bold text-slate-900 text-center tabular-nums"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const val = parseInt(draftVal, 10);
+                            if (Number.isNaN(val) || val < 0) return;
+                            onSetDeptDailyQuota(selectedDate, rule.departmentId, val);
+                            setDailyQuotaDrafts((prev) => {
+                              const next = { ...prev };
+                              delete next[rule.departmentId];
+                              return next;
+                            });
+                          }}
+                          className="px-2.5 py-1 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold cursor-pointer whitespace-nowrap"
+                        >
+                          ปรับจำนวน
+                        </button>
+                        {isOverridden && onResetDeptDailyQuota && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onResetDeptDailyQuota(selectedDate, rule.departmentId);
+                              setDailyQuotaDrafts((prev) => {
+                                const next = { ...prev };
+                                delete next[rule.departmentId];
+                                return next;
+                              });
+                            }}
+                            className="px-2 py-1 bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 rounded-lg text-xs font-semibold cursor-pointer whitespace-nowrap"
+                            title={`คืนค่ามาตรฐาน ${rule.defaultMaxQuota} คิว`}
+                          >
+                            คืนค่าเดิม
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

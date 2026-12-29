@@ -44,6 +44,10 @@ import {
   isOpdClosedRecord,
   getEffectiveOpdClosuresForDate,
   getOpdClosureShiftLabel,
+  REGULAR_DAILY_DEPT_QUOTAS,
+  getRegularDailyDeptQuota,
+  isRegularDeptWalkInActiveOnDate,
+  shouldHideFromAbsentDoctorList,
 } from '../utils/absence-logic';
 
 interface CalendarViewProps {
@@ -392,7 +396,16 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             normalizeDoctorName(e.DoctorName) === normalizeDoctorName(q.DoctorName);
           return inRange && sameDept && sameDoc;
         });
-        if (!matchingEvts.some((evt) => matchesTimeFilter(evt, selectedTimeFilter))) {
+        const isStandingDeptQueue =
+          (!q.DoctorName || q.DoctorName === '-') &&
+          Boolean(getRegularDailyDeptQuota(q.DepartmentId));
+        const matchesViaEvent = matchingEvts.some((evt) => matchesTimeFilter(evt, selectedTimeFilter));
+        const matchesViaStandingRule =
+          isStandingDeptQueue &&
+          selectedTimeFilter === 'in' &&
+          matchingEvts.length === 0 &&
+          isRegularDeptWalkInActiveOnDate(q.DepartmentId, q.Date, events, holidays);
+        if (!matchesViaEvent && !matchesViaStandingRule) {
           continue;
         }
       }
@@ -441,6 +454,29 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       }
     }
 
+    // Inject standing daily in-hours department walk-in quotas (obs: 10/day, gyn: 15/day)
+    // automatically on eligible working weekdays when not already overridden/closed.
+    if (selectedTimeFilter === 'all' || selectedTimeFilter === 'in') {
+      for (const rule of REGULAR_DAILY_DEPT_QUOTAS) {
+        if (selectedDeptFilter !== 'all' && selectedDeptFilter !== rule.departmentId) continue;
+        if (!isRegularDeptWalkInActiveOnDate(rule.departmentId, selectedDate, events, holidays)) {
+          continue;
+        }
+        const key = `${selectedDate}_${rule.departmentId}_-`;
+        if (!map.has(key)) {
+          map.set(key, {
+            KeyDateDeptDoc: key,
+            Date: selectedDate,
+            DepartmentId: rule.departmentId,
+            DoctorName: '-',
+            MaxQuota: rule.defaultMaxQuota,
+            CurrentQuota: rule.defaultMaxQuota,
+            LastUpdatedBy: 'โควตาประจำวันอัตโนมัติ',
+          });
+        }
+      }
+    }
+
     let list = Array.from(map.values()).sort((a, b) => {
       const orderA = deptMap.get(a.DepartmentId)?.order ?? 999;
       const orderB = deptMap.get(b.DepartmentId)?.order ?? 999;
@@ -468,7 +504,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     }
 
     return list;
-  }, [queues, selectedDate, selectedDeptFilter, selectedTimeFilter, events, deptMap, normalizedQuery]);
+  }, [queues, selectedDate, selectedDeptFilter, selectedTimeFilter, events, holidays, deptMap, normalizedQuery]);
 
   // Effective OPD closures for the selected date (explicit DB overrides win over recurring defaults)
   const activeOpdClosures = useMemo(() => {
@@ -482,6 +518,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     return events
       .filter((e) => {
         if (isOpdClosedRecord(e)) return false;
+        if (shouldHideFromAbsentDoctorList(e)) return false;
         const inRange = e.DateStart <= selectedDate && (e.DateEnd || e.DateStart) >= selectedDate;
         if (!inRange) return false;
         if (selectedDeptFilter !== 'all' && e.DepartmentId !== selectedDeptFilter) return false;
@@ -767,6 +804,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
         : docName
       : specText
       ? `ระดับแผนก (${specText})`
+      : getRegularDailyDeptQuota(q.DepartmentId)
+      ? 'โควตาประจำวัน'
       : 'โควตาระดับแผนก';
 
     return (
@@ -2127,7 +2166,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
             >
               {calendarDays.map((cell, idx) => {
                 const rawDayEvents = (eventsByDate.get(cell.dateStr) || []).filter(
-                  (e) => !isOpdClosedRecord(e)
+                  (e) => !isOpdClosedRecord(e) && !shouldHideFromAbsentDoctorList(e)
                 );
                 const dayEvents = normalizedQuery
                   ? rawDayEvents.filter((e) => {

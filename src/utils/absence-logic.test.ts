@@ -20,6 +20,9 @@ import {
   findConflictingOpdClosures,
   OPD_CLOSED_REASON,
   ALL_OPD_DEPT_ID,
+  getRegularDailyDeptQuota,
+  isRegularDeptWalkInActiveOnDate,
+  shouldHideFromAbsentDoctorList,
   AbsenceRecord,
 } from './absence-logic.ts';
 
@@ -281,4 +284,74 @@ test('OPD built-in closures cover annual New Year/Songkran and extended 2569-257
     ).length,
     0
   );
+});
+
+test('Regular daily in-hours walk-in quotas apply to obs (10) and gyn (15) and stay hidden from absent list', () => {
+  assert.equal(getRegularDailyDeptQuota('obs')?.defaultMaxQuota, 10);
+  assert.equal(getRegularDailyDeptQuota('gyn')?.defaultMaxQuota, 15);
+  assert.equal(getRegularDailyDeptQuota('surgery'), undefined);
+
+  // Regular weekday Tue 2026-12-29 is active
+  assert.equal(isRegularDeptWalkInActiveOnDate('obs', '2026-12-29', [], []), true);
+  assert.equal(isRegularDeptWalkInActiveOnDate('gyn', '2026-12-29', [], []), true);
+
+  // Weekend Sat 2026-12-26 is NOT active
+  assert.equal(isRegularDeptWalkInActiveOnDate('obs', '2026-12-26', [], []), false);
+
+  // Holiday is NOT active
+  assert.equal(isRegularDeptWalkInActiveOnDate('gyn', '2026-12-29', [], [{ start: '2026-12-29' }]), false);
+
+  // OPD closure day 2026-12-31 is NOT active
+  assert.equal(isRegularDeptWalkInActiveOnDate('obs', '2026-12-31', [], []), false);
+
+  // Explicit clinic closure blocks the standing quota
+  const clinicClosedObs = makeRec({
+    ID: 'OBS-CLOSE',
+    DepartmentId: 'obs',
+    DoctorName: '-',
+    Reason: 'คลินิกปิดให้บริการ',
+    DateStart: '2026-12-29',
+    DateEnd: '2026-12-29',
+    TimeType: 'in',
+  });
+  assert.equal(isRegularDeptWalkInActiveOnDate('obs', '2026-12-29', [clinicClosedObs], []), false);
+
+  // Standing dept-level walk-in records for obs & gyn are hidden from absent doctor list
+  const obsDeptWalkIn = makeRec({
+    ID: 'OBS-W',
+    DepartmentId: 'obs',
+    DoctorName: '-',
+    Reason: 'จำกัดเคส walk-in',
+    WalkInQuota: 10,
+    TimeType: 'in',
+  });
+  const gynDeptWalkIn = makeRec({
+    ID: 'GYN-W',
+    DepartmentId: 'gyn',
+    DoctorName: '-',
+    Reason: 'จำกัดเคส walk-in',
+    WalkInQuota: 15,
+    TimeType: 'in',
+  });
+  const obsDocWalkIn = makeRec({
+    ID: 'OBS-DOC',
+    DepartmentId: 'obs',
+    DoctorName: 'พญ.สมหญิง',
+    Reason: 'จำกัดเคส walk-in',
+    WalkInQuota: 5,
+    TimeType: 'in',
+  });
+  const surgeryDeptWalkIn = makeRec({
+    ID: 'SURG-W',
+    DepartmentId: 'surgery',
+    DoctorName: '-',
+    Reason: 'จำกัดเคส walk-in',
+    WalkInQuota: 8,
+    TimeType: 'in',
+  });
+
+  assert.equal(shouldHideFromAbsentDoctorList(obsDeptWalkIn), true);
+  assert.equal(shouldHideFromAbsentDoctorList(gynDeptWalkIn), true);
+  assert.equal(shouldHideFromAbsentDoctorList(obsDocWalkIn), false); // specific doctor stays visible
+  assert.equal(shouldHideFromAbsentDoctorList(surgeryDeptWalkIn), false); // non-standing dept stays visible
 });

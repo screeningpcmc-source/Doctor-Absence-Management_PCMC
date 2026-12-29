@@ -250,6 +250,104 @@ export function getEffectiveOpdClosuresForDate(
   return builtIn ? [builtIn] : [];
 }
 
+export interface RegularDailyDeptQuotaRule {
+  departmentId: string;
+  defaultMaxQuota: number;
+  timeType: 'in';
+  label: string;
+  hideFromAbsenceList: boolean;
+}
+
+/**
+ * Standing daily in-hours Walk-in quota rules (used automatically unless overridden on a specific date
+ * or the clinic/OPD is closed or on weekends/holidays).
+ */
+export const REGULAR_DAILY_DEPT_QUOTAS: ReadonlyArray<RegularDailyDeptQuotaRule> = [
+  {
+    departmentId: 'obs',
+    defaultMaxQuota: 10,
+    timeType: 'in',
+    label: 'แผนกสูติกรรม',
+    hideFromAbsenceList: true,
+  },
+  {
+    departmentId: 'gyn',
+    defaultMaxQuota: 15,
+    timeType: 'in',
+    label: 'แผนกนรีเวชกรรม',
+    hideFromAbsenceList: true,
+  },
+];
+
+export function getRegularDailyDeptQuota(
+  departmentId: string
+): RegularDailyDeptQuotaRule | undefined {
+  return REGULAR_DAILY_DEPT_QUOTAS.find((r) => r.departmentId === departmentId);
+}
+
+/**
+ * Check whether a YYYY-MM-DD date is a regular working weekday eligible for in-hours standing quotas
+ * (Mon-Fri, not a public/hospital holiday, and OPD is not closed in-hours).
+ */
+export function isWorkingWeekdayForInHoursQuota(
+  dateStr: string,
+  events: ReadonlyArray<AbsenceRecord>,
+  holidays: ReadonlyArray<{ start: string }> = []
+): boolean {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  if (dow === 0 || dow === 6) return false;
+  if (holidays.some((h) => h.start === dateStr)) return false;
+  const opdClosures = getEffectiveOpdClosuresForDate(dateStr, events);
+  if (opdClosures.some((c) => matchesTimeFilter(c, 'in'))) return false;
+  return true;
+}
+
+/**
+ * Check if a regular standing daily quota applies for a department on a given date
+ * (respecting weekends, holidays, full OPD closures, and explicit dept-level clinic closures / no-walk-in events).
+ */
+export function isRegularDeptWalkInActiveOnDate(
+  departmentId: string,
+  dateStr: string,
+  events: ReadonlyArray<AbsenceRecord>,
+  holidays: ReadonlyArray<{ start: string }> = []
+): boolean {
+  const rule = getRegularDailyDeptQuota(departmentId);
+  if (!rule) return false;
+  if (!isWorkingWeekdayForInHoursQuota(dateStr, events, holidays)) return false;
+
+  const isBlocked = events.some((e) => {
+    if (e.DepartmentId !== departmentId) return false;
+    const inRange = e.DateStart <= dateStr && (e.DateEnd || e.DateStart) >= dateStr;
+    if (!inRange) return false;
+    const normDoc = normalizeDoctorName(e.DoctorName);
+    if (normDoc !== '-') return false;
+    if (!matchesTimeFilter(e, 'in')) return false;
+    return e.Reason === 'คลินิกปิดให้บริการ' || e.Reason === 'งดรับ walk-in';
+  });
+
+  return !isBlocked;
+}
+
+/**
+ * Hide department-level walk-in quota records belonging to standing daily quota departments
+ * (obs, gyn) from the "รายชื่อแพทย์ที่งดออกตรวจ" list so they appear ONLY in the quota card bar.
+ */
+export function shouldHideFromAbsentDoctorList(evt: Partial<AbsenceRecord>): boolean {
+  const rule = getRegularDailyDeptQuota(evt.DepartmentId || '');
+  if (!rule || !rule.hideFromAbsenceList) return false;
+  const normDoc = normalizeDoctorName(evt.DoctorName);
+  if (normDoc !== '-') return false;
+  const isWalkIn =
+    evt.Reason === 'จำกัดเคส walk-in' ||
+    evt.Reason === 'ระบบโควตา Walk-in' ||
+    Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
+  if (!isWalkIn) return false;
+  return normalizeTimeType(evt) === 'in';
+}
+
 /**
  * Check if a candidate OPD closure overlaps with existing saved OPD closure records on date & shift.
  */

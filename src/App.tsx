@@ -68,6 +68,7 @@ import {
   OPD_CLOSED_REASON,
   isOpdClosedRecord,
   findConflictingOpdClosures,
+  getRegularDailyDeptQuota,
 } from './utils/absence-logic';
 import { Header } from './components/Header';
 import { CalendarView } from './components/CalendarView';
@@ -676,9 +677,12 @@ export default function App() {
           const inRange = e.DateStart <= date && (e.DateEnd || e.DateStart) >= date;
           return inRange && e.DepartmentId === deptId && normalizeDoctorName(e.DoctorName) === normDoc;
         });
+        const defaultRule = normDoc === '-' ? getRegularDailyDeptQuota(deptId) : undefined;
         const maxQ =
           matchingEvt?.WalkInQuota && Number(matchingEvt.WalkInQuota) > 0
             ? Number(matchingEvt.WalkInQuota)
+            : defaultRule
+            ? defaultRule.defaultMaxQuota
             : 8;
         target = {
           KeyDateDeptDoc: `${date}_${deptId}_${normDoc}`,
@@ -741,9 +745,12 @@ export default function App() {
           const inRange = e.DateStart <= date && (e.DateEnd || e.DateStart) >= date;
           return inRange && e.DepartmentId === deptId && normalizeDoctorName(e.DoctorName) === normDoc;
         });
+        const defaultRule = normDoc === '-' ? getRegularDailyDeptQuota(deptId) : undefined;
         const maxQ =
           matchingEvt?.WalkInQuota && Number(matchingEvt.WalkInQuota) > 0
             ? Number(matchingEvt.WalkInQuota)
+            : defaultRule
+            ? defaultRule.defaultMaxQuota
             : 8;
         target = {
           KeyDateDeptDoc: `${date}_${deptId}_${normDoc}`,
@@ -783,6 +790,62 @@ export default function App() {
       return next;
     });
   }, [requirePin, gasUrl, showToast]);
+
+  const handleSetDeptDailyQuota = useCallback(
+    (date: string, deptId: string, newMaxQuota: number) => {
+      const activePin = authPinRef.current;
+      const activeName = authNameRef.current;
+      if (!activePin || !activeName) {
+        requirePin(() => handleSetDeptDailyQuota(date, deptId, newMaxQuota));
+        return;
+      }
+
+      const safeMax = Math.max(0, Math.min(999, Math.round(Number(newMaxQuota) || 0)));
+      const key = `${date}_${deptId}_-`;
+
+      setQueues((prev) => {
+        const idx = prev.findIndex(
+          (q) =>
+            q.Date === date &&
+            q.DepartmentId === deptId &&
+            normalizeDoctorName(q.DoctorName) === '-'
+        );
+        const existing = idx !== -1 ? prev[idx] : undefined;
+        const used = existing ? Math.max(0, existing.MaxQuota - existing.CurrentQuota) : 0;
+        const updatedQueue: QueueRecord = {
+          KeyDateDeptDoc: key,
+          Date: date,
+          DepartmentId: deptId,
+          DoctorName: '-',
+          MaxQuota: safeMax,
+          CurrentQuota: Math.max(0, safeMax - used),
+          LastUpdatedBy: activeName || 'แอดมิน',
+        };
+        const next = idx !== -1 ? prev.map((q, i) => (i === idx ? updatedQueue : q)) : [...prev, updatedQueue];
+        try {
+          localStorage.setItem('app_queues', JSON.stringify(next));
+        } catch {}
+        saveQueueRecord(updatedQueue).catch(() => {});
+        if (gasUrl) {
+          saveQueueToGAS(gasUrl, updatedQueue).catch(() => {});
+        }
+        return next;
+      });
+
+      const dptLabel = deptMap.get(deptId)?.name || deptId;
+      showToast(`ปรับโควตา Walk-in แผนก${dptLabel} วันที่ ${date} เป็น ${safeMax} คิวแล้ว`, 'success');
+    },
+    [requirePin, gasUrl, deptMap, showToast]
+  );
+
+  const handleResetDeptDailyQuota = useCallback(
+    (date: string, deptId: string) => {
+      const rule = getRegularDailyDeptQuota(deptId);
+      if (!rule) return;
+      handleSetDeptDailyQuota(date, deptId, rule.defaultMaxQuota);
+    },
+    [handleSetDeptDailyQuota]
+  );
 
   const handleAdjustAdminQueue = useCallback(
     (date: string, deptId: string, doctorName: string, action: 'increment' | 'reset') => {
@@ -1595,6 +1658,8 @@ export default function App() {
             }
             onEditEvent={handleOpenEdit}
             onDeleteEvent={handleDeleteEvent}
+            onSetDeptDailyQuota={handleSetDeptDailyQuota}
+            onResetDeptDailyQuota={handleResetDeptDailyQuota}
           />
         )}
       </main>
