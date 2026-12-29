@@ -484,8 +484,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       });
   }, [events, selectedDate, selectedDeptFilter, selectedTimeFilter, normalizedQuery, deptMap]);
 
-  // Group daily absence records by main DepartmentId so doctors in the same department appear together
+  // Group daily absence records by main DepartmentId so doctors in the same department appear together.
+  // Department-level walk-in quota cards (no specific doctor) ALWAYS appear at the very bottom.
   const groupedAgendaEvents = useMemo(() => {
+    const isDeptLevelWalkIn = (evt: AbsenceRecord): boolean => {
+      const isWalkIn =
+        evt.Reason === 'จำกัดเคส walk-in' ||
+        evt.Reason === 'ระบบโควตา Walk-in' ||
+        Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
+      const hasDoctor = Boolean(
+        evt.DoctorName && evt.DoctorName.trim() !== '' && evt.DoctorName.trim() !== '-'
+      );
+      return isWalkIn && !hasDoctor;
+    };
+
     const groupsMap = new Map<string, { department: Department; items: AbsenceRecord[] }>();
 
     for (const evt of agendaEvents) {
@@ -505,7 +517,20 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       group.items.push(evt);
     }
 
-    return Array.from(groupsMap.values()).sort((a, b) => {
+    const groups = Array.from(groupsMap.values()).map((group) => ({
+      ...group,
+      items: [...group.items].sort((a, b) => {
+        const aDeptWalkIn = isDeptLevelWalkIn(a) ? 1 : 0;
+        const bDeptWalkIn = isDeptLevelWalkIn(b) ? 1 : 0;
+        return aDeptWalkIn - bDeptWalkIn;
+      }),
+    }));
+
+    return groups.sort((a, b) => {
+      const aOnlyDeptWalkIn = a.items.every(isDeptLevelWalkIn) ? 1 : 0;
+      const bOnlyDeptWalkIn = b.items.every(isDeptLevelWalkIn) ? 1 : 0;
+      if (aOnlyDeptWalkIn !== bOnlyDeptWalkIn) return aOnlyDeptWalkIn - bOnlyDeptWalkIn;
+
       const orderA = a.department.order ?? 999;
       const orderB = b.department.order ?? 999;
       if (orderA !== orderB) return orderA - orderB;
@@ -725,10 +750,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
           style={{ backgroundColor: isFull ? '#e11d48' : dpt.color }}
         />
 
-        {/* Compact Header: Dept Name + Non-bold Readable Doctor Name */}
+        {/* Compact Header: Left (Dept + Doctor Name) | Right (Large Remaining Quota Number Filling Space) */}
         <div
           onClick={() => matchingEvt && onOpenEventDetail(matchingEvt)}
-          className={`px-2 py-1 border-b ${matchingEvt ? 'cursor-pointer hover:opacity-90' : ''}`}
+          className={`px-2.5 py-1.5 border-b flex items-center justify-between gap-2 min-w-0 ${
+            matchingEvt ? 'cursor-pointer hover:opacity-90' : ''
+          }`}
           style={{
             backgroundColor: isFull ? '#ffe4e6' : dpt.bg,
             borderBottomColor: isFull ? '#fecdd3' : `${dpt.color}25`,
@@ -739,31 +766,43 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
               : `${dpt.name} / ${docDisplay}`
           }
         >
-          <div className="flex items-center justify-between gap-1 min-w-0">
+          <div className="min-w-0 flex-1 flex flex-col justify-center">
             <div className="flex items-center gap-1 min-w-0">
               <span
                 className="w-2 h-2 rounded-full shrink-0"
                 style={{ backgroundColor: isFull ? '#e11d48' : dpt.color }}
               />
               <span
-                className="text-[11px] font-bold truncate"
+                className="text-[11px] font-bold truncate leading-tight"
                 style={{ color: isFull ? '#9f1239' : dpt.text }}
               >
                 {dpt.name}
               </span>
             </div>
-            <span
-              className={`text-[11px] font-extrabold tabular-nums whitespace-nowrap shrink-0 ${
-                isFull ? 'text-rose-700' : ''
-              }`}
-              style={isFull ? undefined : { color: dpt.text }}
-            >
-              {currentQ}/{maxQ}
-              {isFull ? ' เต็ม' : ''}
-            </span>
+            <div className="text-[13.5px] font-normal text-slate-900 truncate leading-tight mt-0.5">
+              {docDisplay}
+            </div>
           </div>
-          <div className="text-[13.5px] font-normal text-slate-900 truncate leading-tight mt-0.5">
-            {docDisplay}
+
+          <div className="flex items-baseline gap-0.5 shrink-0 tabular-nums pl-1">
+            <span
+              className="text-[32px] font-extrabold leading-none tracking-tight"
+              style={{ color: isFull ? '#e11d48' : dpt.text }}
+            >
+              {currentQ}
+            </span>
+            <span
+              className={`text-xs font-bold leading-none ${
+                isFull ? 'text-rose-700' : 'text-slate-600'
+              }`}
+            >
+              /{maxQ}
+            </span>
+            {isFull && (
+              <span className="ml-0.5 text-[10px] font-bold text-rose-700 leading-none">
+                เต็ม
+              </span>
+            )}
           </div>
         </div>
 
