@@ -1,5 +1,5 @@
 import { getAccessToken } from './auth';
-import { AbsenceRecord, QueueRecord, WalkInCountRecord } from '../types';
+import { AbsenceRecord, QueueRecord, WalkInCountRecord, HolidayItem } from '../types';
 
 /**
  * Service for Google Workspace integration supporting two robust channels:
@@ -19,6 +19,7 @@ export interface GASResponse<T = any> {
   events?: AbsenceRecord[];
   queues?: QueueRecord[];
   walkInCounts?: WalkInCountRecord[];
+  customHolidays?: HolidayItem[];
   record?: AbsenceRecord;
   calendarEventId?: string;
   [key: string]: any;
@@ -176,7 +177,14 @@ export const testGASConnection = async (
  */
 export const fetchAllFromGAS = async (
   gasUrl: string
-): Promise<{ success: boolean; events?: AbsenceRecord[]; queues?: QueueRecord[]; walkInCounts?: WalkInCountRecord[]; error?: string }> => {
+): Promise<{
+  success: boolean;
+  events?: AbsenceRecord[];
+  queues?: QueueRecord[];
+  walkInCounts?: WalkInCountRecord[];
+  customHolidays?: HolidayItem[];
+  error?: string;
+}> => {
   const url = gasUrl.trim();
   if (!url) return { success: false, error: 'No GAS URL provided' };
 
@@ -203,6 +211,7 @@ export const fetchAllFromGAS = async (
       events: data.events || [],
       queues: data.queues || [],
       walkInCounts: data.walkInCounts || [],
+      customHolidays: data.customHolidays || [],
     };
   } catch (err: any) {
     console.warn('Error fetching from GAS:', err);
@@ -217,7 +226,8 @@ export const syncAllToGAS = async (
   gasUrl: string,
   events: AbsenceRecord[],
   queues: QueueRecord[],
-  walkInCounts: WalkInCountRecord[]
+  walkInCounts: WalkInCountRecord[],
+  customHolidays: HolidayItem[] = []
 ): Promise<{ success: boolean; message?: string; spreadsheetUrl?: string; error?: string }> => {
   const url = gasUrl.trim();
   if (!url) return { success: false, error: 'No GAS URL provided' };
@@ -228,6 +238,7 @@ export const syncAllToGAS = async (
       events,
       queues,
       walkInCounts,
+      customHolidays,
       timestamp: new Date().toISOString(),
     };
 
@@ -555,6 +566,58 @@ export const saveWalkInToGAS = async (
     return true;
   } catch (err) {
     console.warn('Error saving walk-in to GAS:', err);
+    return false;
+  }
+};
+
+/**
+ * Save single custom hospital holiday to Google Apps Script Web App (Google Sheets backup)
+ */
+export const saveCustomHolidayToGAS = async (
+  gasUrl: string,
+  holiday: HolidayItem
+): Promise<boolean> => {
+  const url = gasUrl.trim();
+  if (!url) return false;
+
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'saveCustomHoliday',
+        record: holiday,
+      }),
+    });
+    return true;
+  } catch (err) {
+    console.warn('Error saving custom holiday to GAS:', err);
+    return false;
+  }
+};
+
+/**
+ * Delete single custom hospital holiday from Google Apps Script Web App (Google Sheets backup)
+ */
+export const deleteCustomHolidayFromGAS = async (
+  gasUrl: string,
+  id: string
+): Promise<boolean> => {
+  const url = gasUrl.trim();
+  if (!url) return false;
+
+  try {
+    await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({
+        action: 'deleteCustomHoliday',
+        id,
+      }),
+    });
+    return true;
+  } catch (err) {
+    console.warn('Error deleting custom holiday from GAS:', err);
     return false;
   }
 };

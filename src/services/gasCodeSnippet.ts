@@ -26,6 +26,7 @@ export const FULL_GAS_CODE = `/**
 const SHEET_ABSENCES = "AbsenceRecords";
 const SHEET_QUEUES = "WalkInQuota";
 const SHEET_WALKIN = "DailyWalkInCounts";
+const SHEET_HOLIDAYS = "CustomHolidays";
 const SHEET_LOG = "SystemLog";
 
 /**
@@ -67,6 +68,16 @@ function initSheetsIfNeeded() {
     wSheet.appendRow(headers);
     wSheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#059669").setFontColor("#ffffff");
     wSheet.setFrozenRows(1);
+  }
+
+  // 4. ชีต CustomHolidays (วันหยุดพิเศษของโรงพยาบาล)
+  let hSheet = ss.getSheetByName(SHEET_HOLIDAYS);
+  if (!hSheet) {
+    hSheet = ss.insertSheet(SHEET_HOLIDAYS);
+    const headers = ["ID", "Title", "Start", "Note", "CreatedBy", "CreatedAt"];
+    hSheet.appendRow(headers);
+    hSheet.getRange(1, 1, 1, headers.length).setFontWeight("bold").setBackground("#d97706").setFontColor("#ffffff");
+    hSheet.setFrozenRows(1);
   }
 
   return ss;
@@ -140,6 +151,7 @@ function doPost(e) {
       const events = contents.events || [];
       const queues = contents.queues || [];
       const walkInCounts = contents.walkInCounts || [];
+      const customHolidays = contents.customHolidays || [];
 
       if (events.length > 0) {
         saveEventsBatch(events);
@@ -150,12 +162,15 @@ function doPost(e) {
       if (walkInCounts.length > 0) {
         saveWalkInCountsBatch(walkInCounts);
       }
+      if (customHolidays.length > 0) {
+        saveCustomHolidaysBatch(customHolidays);
+      }
 
-      writeLog("syncAll", \`Synced \${events.length} events, \${queues.length} queues, \${walkInCounts.length} walk-ins\`);
+      writeLog("syncAll", \`Synced \${events.length} events, \${queues.length} queues, \${walkInCounts.length} walk-ins, \${customHolidays.length} holidays\`);
 
       return jsonResponse({
         success: true,
-        message: \`ซิงค์ข้อมูลลง Google Sheets สำเร็จ (\${events.length} รายการงด, \${queues.length} คิว, \${walkInCounts.length} walk-in)\`,
+        message: \`ซิงค์ข้อมูลสำรองลง Google Sheets สำเร็จ (\${events.length} รายการงด, \${queues.length} คิว, \${walkInCounts.length} walk-in, \${customHolidays.length} วันหยุดพิเศษ)\`,
         spreadsheetUrl: ss.getUrl(),
         timestamp: new Date().toISOString()
       });
@@ -228,6 +243,23 @@ function doPost(e) {
         upsertQueue(record);
       }
       return jsonResponse({ success: true, message: "อัปเดตโควตาคิวสำเร็จ" });
+    }
+
+    // 5.1 บันทึกวันหยุดพิเศษของโรงพยาบาล
+    if (action === "saveCustomHoliday") {
+      const record = contents.record;
+      if (record && record.start && record.title) {
+        upsertCustomHoliday(record);
+      }
+      return jsonResponse({ success: true, message: "สำรองวันหยุดพิเศษลง Google Sheets สำเร็จ" });
+    }
+
+    // 5.2 ลบวันหยุดพิเศษของโรงพยาบาล
+    if (action === "deleteCustomHoliday") {
+      if (contents.id) {
+        deleteCustomHolidayRecord(contents.id);
+      }
+      return jsonResponse({ success: true, message: "ลบวันหยุดพิเศษออกจาก Google Sheets สำเร็จ" });
     }
 
     // 6. ทดสอบ Ping
@@ -332,7 +364,27 @@ function getAllStoredData() {
     }
   }
 
-  return { events, queues, walkInCounts };
+  // 4. CustomHolidays
+  const hSheet = ss.getSheetByName(SHEET_HOLIDAYS);
+  const customHolidays = [];
+  if (hSheet && hSheet.getLastRow() > 1) {
+    const data = hSheet.getRange(2, 1, hSheet.getLastRow() - 1, 6).getValues();
+    for (let i = 0; i < data.length; i++) {
+      const row = data[i];
+      if (!row[0] || !row[2]) continue;
+      customHolidays.push({
+        id: String(row[0]),
+        title: String(row[1] || ""),
+        start: formatDateString(row[2]),
+        note: String(row[3] || ""),
+        isCustom: true,
+        createdBy: String(row[4] || ""),
+        createdAt: String(row[5] || "")
+      });
+    }
+  }
+
+  return { events, queues, walkInCounts, customHolidays };
 }
 
 /**
@@ -487,6 +539,63 @@ function upsertWalkInCount(w) {
 function saveWalkInCountsBatch(walkInCounts) {
   for (let i = 0; i < walkInCounts.length; i++) {
     upsertWalkInCount(walkInCounts[i]);
+  }
+}
+
+/**
+ * บันทึกหรืออัปเดตวันหยุดพิเศษโรงพยาบาล
+ */
+function upsertCustomHoliday(h) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_HOLIDAYS);
+  const id = String(h.id || ("hosp_hol_" + h.start));
+  const lastRow = sheet.getLastRow();
+  let foundRow = -1;
+
+  if (lastRow > 1) {
+    const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+    for (let i = 0; i < ids.length; i++) {
+      if (String(ids[i][0]) === id) {
+        foundRow = i + 2;
+        break;
+      }
+    }
+  }
+
+  const rowData = [
+    id,
+    h.title || "",
+    h.start || "",
+    h.note || "",
+    h.createdBy || "",
+    h.createdAt || new Date().toISOString()
+  ];
+
+  if (foundRow > 0) {
+    sheet.getRange(foundRow, 1, 1, rowData.length).setValues([rowData]);
+  } else {
+    sheet.appendRow(rowData);
+  }
+}
+
+function deleteCustomHolidayRecord(id) {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName(SHEET_HOLIDAYS);
+  if (!sheet) return;
+  const lastRow = sheet.getLastRow();
+  if (lastRow <= 1) return;
+  const ids = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+  for (let i = 0; i < ids.length; i++) {
+    if (String(ids[i][0]) === String(id)) {
+      sheet.deleteRow(i + 2);
+      break;
+    }
+  }
+}
+
+function saveCustomHolidaysBatch(holidays) {
+  for (let i = 0; i < holidays.length; i++) {
+    upsertCustomHoliday(holidays[i]);
   }
 }
 

@@ -16,23 +16,23 @@ import {
   getShareableLink,
   saveQueueToGAS,
   saveWalkInToGAS,
+  saveCustomHolidayToGAS,
+  deleteCustomHolidayFromGAS,
 } from './services/googleWorkspace';
 import {
-  subscribeToAbsences,
-  subscribeToQueues,
-  subscribeToWalkIns,
-  saveAbsenceToFirestore,
-  deleteAbsenceFromFirestore,
-  saveQueueToFirestore,
-  deleteQueueFromFirestore,
-  deleteMatchingQueuesFromFirestore,
-  saveWalkInToFirestore,
-  seedFirestoreIfEmptyOnce,
+  DbProvider,
+  subscribeToDatabase,
+  saveAbsenceRecord,
+  deleteAbsenceRecord,
+  saveQueueRecord,
+  deleteQueueRecord,
+  deleteMatchingQueues,
+  saveWalkInRecord,
+  seedIfEmptyOnce,
   subscribeToBroadcast,
-  subscribeToCustomHolidays,
-  saveCustomHolidayToFirestore,
-  deleteCustomHolidayFromFirestore,
-} from './services/firestoreSync';
+  saveCustomHolidayRecord,
+  deleteCustomHolidayRecord,
+} from './services/databaseSync';
 import {
   AbsenceRecord,
   Department,
@@ -196,6 +196,8 @@ export default function App() {
     return savedId ? `https://docs.google.com/spreadsheets/d/${savedId}` : null;
   });
 
+  // Active database provider (Supabase when configured & connected, otherwise Firestore)
+  const [dbProvider, setDbProvider] = useState<DbProvider>('firestore');
   // GAS and Toast notification states
   const [gasUrl, setGasUrl] = useState<string>(() => getSavedGASUrl());
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -270,84 +272,7 @@ export default function App() {
   useEffect(() => {
     let hasAttemptedInitialSeed = false;
 
-    // Listen to real-time changes across all hospital machines simultaneously
-    const unsubAbsences = subscribeToAbsences((records, meta) => {
-      if (records) {
-        if (!hasAttemptedInitialSeed && meta && !meta.fromCache) {
-          hasAttemptedInitialSeed = true;
-          if (records.length === 0 && eventsRef.current.length > 0) {
-            seedFirestoreIfEmptyOnce(
-              eventsRef.current,
-              queuesRef.current,
-              walkInCountsRef.current
-            ).catch(() => {});
-          }
-        }
-        try {
-          localStorage.setItem('app_absence_events', JSON.stringify(records));
-        } catch {}
-        setEvents(records);
-      }
-    });
-
-    const unsubQueues = subscribeToQueues((qList) => {
-      if (qList) {
-        // Automatic deduplication by Date + Dept + normalizeDoctorName
-        const dedupedMap = new Map<string, QueueRecord>();
-        const dupKeysToDelete: string[] = [];
-
-        for (const q of qList) {
-          const normKey = `${q.Date}_${q.DepartmentId}_${normalizeDoctorName(q.DoctorName)}`;
-          if (!dedupedMap.has(normKey)) {
-            dedupedMap.set(normKey, q);
-          } else {
-            const existing = dedupedMap.get(normKey)!;
-            // Prioritize the queue that preserves counted/deducted patients (lower CurrentQuota)
-            if (q.CurrentQuota < existing.CurrentQuota) {
-              dupKeysToDelete.push(existing.KeyDateDeptDoc);
-              dedupedMap.set(normKey, q);
-            } else if (existing.CurrentQuota < q.CurrentQuota) {
-              dupKeysToDelete.push(q.KeyDateDeptDoc);
-            } else if (q.MaxQuota >= existing.MaxQuota) {
-              dupKeysToDelete.push(existing.KeyDateDeptDoc);
-              dedupedMap.set(normKey, q);
-            } else {
-              dupKeysToDelete.push(q.KeyDateDeptDoc);
-            }
-          }
-        }
-
-        // Clean up redundant duplicate entries in Firestore in background
-        dupKeysToDelete.forEach((k) => {
-          if (k) deleteQueueFromFirestore(k).catch(() => {});
-        });
-
-        const dedupedQueues = Array.from(dedupedMap.values());
-        try {
-          localStorage.setItem('app_queues', JSON.stringify(dedupedQueues));
-        } catch {}
-        setQueues(dedupedQueues);
-      }
-    });
-
-    const unsubWalkIns = subscribeToWalkIns((wList) => {
-      if (wList) {
-        try {
-          localStorage.setItem('app_walkin_counts', JSON.stringify(wList));
-        } catch {}
-        setWalkInCounts(wList);
-      }
-    });
-
-    const unsubCustomHolidays = subscribeToCustomHolidays((hList) => {
-      if (hList) {
-        saveCustomHolidaysToLocalStorage(hList);
-        setCustomHolidays(hList);
-      }
-    });
-
-    // Cross-tab broadcast listener on same machine (0ms latency between tabs/windows)
-    const unsubBroadcast = subscribeToBroadcast((type, data) => {
+    const applyRealtimeEvent = (type: string, data: any) => {
       if (type === 'ABSENCE_SAVED' && data) {
         setEvents((prev) => {
           const idx = prev.findIndex((e) => e.ID === data.ID);
@@ -376,12 +301,8 @@ export default function App() {
                 q.DepartmentId === data.DepartmentId &&
                 normalizeDoctorName(q.DoctorName) === normDoc)
           );
-          let next: QueueRecord[];
-          if (matchIdx !== -1) {
-            next = prev.map((q, i) => (i === matchIdx ? data : q));
-          } else {
-            next = [...prev, data];
-          }
+          const next =
+            matchIdx !== -1 ? prev.map((q, i) => (i === matchIdx ? data : q)) : [...prev, data];
           try {
             localStorage.setItem('app_queues', JSON.stringify(next));
           } catch {}
@@ -440,13 +361,85 @@ export default function App() {
           return next;
         });
       }
+    };
+
+    const unsubDb = subscribeToDatabase({
+      onProviderChange: (provider) => {
+        setDbProvider(provider);
+      },
+      onAbsences: (records, meta) => {
+        if (!records) return;
+        if (!hasAttemptedInitialSeed && meta && !meta.fromCache) {
+          hasAttemptedInitialSeed = true;
+          if (records.length === 0 && eventsRef.current.length > 0) {
+            seedIfEmptyOnce(
+              eventsRef.current,
+              queuesRef.current,
+              walkInCountsRef.current
+            ).catch(() => {});
+          }
+        }
+        try {
+          localStorage.setItem('app_absence_events', JSON.stringify(records));
+        } catch {}
+        setEvents(records);
+      },
+      onQueues: (qList) => {
+        if (!qList) return;
+        // Automatic deduplication by Date + Dept + normalizeDoctorName
+        const dedupedMap = new Map<string, QueueRecord>();
+        const dupKeysToDelete: string[] = [];
+
+        for (const q of qList) {
+          const normKey = `${q.Date}_${q.DepartmentId}_${normalizeDoctorName(q.DoctorName)}`;
+          if (!dedupedMap.has(normKey)) {
+            dedupedMap.set(normKey, q);
+          } else {
+            const existing = dedupedMap.get(normKey)!;
+            if (q.CurrentQuota < existing.CurrentQuota) {
+              dupKeysToDelete.push(existing.KeyDateDeptDoc);
+              dedupedMap.set(normKey, q);
+            } else if (existing.CurrentQuota < q.CurrentQuota) {
+              dupKeysToDelete.push(q.KeyDateDeptDoc);
+            } else if (q.MaxQuota >= existing.MaxQuota) {
+              dupKeysToDelete.push(existing.KeyDateDeptDoc);
+              dedupedMap.set(normKey, q);
+            } else {
+              dupKeysToDelete.push(q.KeyDateDeptDoc);
+            }
+          }
+        }
+
+        dupKeysToDelete.forEach((k) => {
+          if (k) deleteQueueRecord(k).catch(() => {});
+        });
+
+        const dedupedQueues = Array.from(dedupedMap.values());
+        try {
+          localStorage.setItem('app_queues', JSON.stringify(dedupedQueues));
+        } catch {}
+        setQueues(dedupedQueues);
+      },
+      onWalkIns: (wList) => {
+        if (!wList) return;
+        try {
+          localStorage.setItem('app_walkin_counts', JSON.stringify(wList));
+        } catch {}
+        setWalkInCounts(wList);
+      },
+      onCustomHolidays: (hList) => {
+        if (!hList) return;
+        saveCustomHolidaysToLocalStorage(hList);
+        setCustomHolidays(hList);
+      },
+      onRealtimeEvent: applyRealtimeEvent,
     });
 
+    // Cross-tab broadcast listener on same machine (0ms latency between tabs/windows)
+    const unsubBroadcast = subscribeToBroadcast(applyRealtimeEvent);
+
     return () => {
-      unsubAbsences();
-      unsubQueues();
-      unsubWalkIns();
-      unsubCustomHolidays();
+      unsubDb();
       unsubBroadcast();
     };
   }, []);
@@ -533,7 +526,7 @@ export default function App() {
       setIsSyncing(true);
       showToast('กำลังซิงค์ข้อมูลลง Google Sheets ผ่าน Google Apps Script...', 'info');
       try {
-        const res = await syncAllToGAS(currentGasUrl, events, queues, walkInCounts);
+        const res = await syncAllToGAS(currentGasUrl, events, queues, walkInCounts, customHolidays);
         if (res.success) {
           showToast(res.message || 'ซิงค์ข้อมูลลง Google Sheets เรียบร้อย 100%!', 'success');
           if (res.spreadsheetUrl) {
@@ -586,6 +579,7 @@ export default function App() {
       events?: AbsenceRecord[];
       queues?: QueueRecord[];
       walkInCounts?: WalkInCountRecord[];
+      customHolidays?: HolidayItem[];
     }) => {
       if (imported.events && imported.events.length > 0) {
         setEvents(imported.events);
@@ -598,6 +592,14 @@ export default function App() {
       if (imported.walkInCounts && imported.walkInCounts.length > 0) {
         setWalkInCounts(imported.walkInCounts);
         localStorage.setItem('app_walkin_counts', JSON.stringify(imported.walkInCounts));
+      }
+      if (imported.customHolidays && imported.customHolidays.length > 0) {
+        const normalized = imported.customHolidays
+          .filter((h) => h && h.start && h.title)
+          .map((h) => ({ ...h, id: h.id || `hosp_hol_${h.start}`, isCustom: true }))
+          .sort((a, b) => a.start.localeCompare(b.start));
+        setCustomHolidays(normalized);
+        saveCustomHolidaysToLocalStorage(normalized);
       }
       showToast('นำเข้าข้อมูลสำเร็จเรียบร้อย', 'success');
     },
@@ -663,7 +665,7 @@ export default function App() {
       try {
         localStorage.setItem('app_queues', JSON.stringify(next));
       } catch {}
-      saveQueueToFirestore(updatedQueue).catch(() => {});
+      saveQueueRecord(updatedQueue).catch(() => {});
       if (gasUrl) {
         saveQueueToGAS(gasUrl, updatedQueue).catch(() => {});
       }
@@ -728,7 +730,7 @@ export default function App() {
       try {
         localStorage.setItem('app_queues', JSON.stringify(next));
       } catch {}
-      saveQueueToFirestore(updatedQueue).catch(() => {});
+      saveQueueRecord(updatedQueue).catch(() => {});
       if (gasUrl) {
         saveQueueToGAS(gasUrl, updatedQueue).catch(() => {});
       }
@@ -767,7 +769,7 @@ export default function App() {
         try {
           localStorage.setItem('app_queues', JSON.stringify(next));
         } catch {}
-        saveQueueToFirestore(updatedQueue).catch(() => {});
+        saveQueueRecord(updatedQueue).catch(() => {});
         if (gasUrl) {
           saveQueueToGAS(gasUrl, updatedQueue).catch(() => {});
         }
@@ -813,7 +815,7 @@ export default function App() {
         try {
           localStorage.setItem('app_walkin_counts', JSON.stringify(next));
         } catch {}
-        saveWalkInToFirestore(updated).catch(() => {});
+        saveWalkInRecord(updated).catch(() => {});
         if (gasUrl) {
           saveWalkInToGAS(gasUrl, updated).catch(() => {});
         }
@@ -841,7 +843,7 @@ export default function App() {
         try {
           localStorage.setItem('app_walkin_counts', JSON.stringify(next));
         } catch {}
-        saveWalkInToFirestore(updated).catch(() => {});
+        saveWalkInRecord(updated).catch(() => {});
         if (gasUrl) {
           saveWalkInToGAS(gasUrl, updated).catch(() => {});
         }
@@ -913,7 +915,7 @@ export default function App() {
           : prevDates.filter((d) => !targetDates.includes(d));
 
         if (staleOldDates.length > 0) {
-          deleteMatchingQueuesFromFirestore(
+          deleteMatchingQueues(
             staleOldDates,
             prevRecord.DepartmentId,
             prevRecord.DoctorName
@@ -956,9 +958,9 @@ export default function App() {
             : null;
 
           if (oldKey && oldKey !== newKey) {
-            deleteQueueFromFirestore(oldKey).catch(() => {});
+            deleteQueueRecord(oldKey).catch(() => {});
             if (oldRawKey && oldRawKey !== oldKey) {
-              deleteQueueFromFirestore(oldRawKey).catch(() => {});
+              deleteQueueRecord(oldRawKey).catch(() => {});
             }
           }
 
@@ -993,7 +995,7 @@ export default function App() {
             LastUpdatedBy: activeName || 'เจ้าหน้าที่',
           };
 
-          saveQueueToFirestore(newQueueRecord).catch(() => {});
+          saveQueueRecord(newQueueRecord).catch(() => {});
           if (existingIdx !== -1) {
             currentQueues[existingIdx] = newQueueRecord;
             // Also deduplicate any extra entries matching same norm key
@@ -1036,9 +1038,9 @@ export default function App() {
         }
       });
 
-      deleteMatchingQueuesFromFirestore(datesToClear, record.DepartmentId, record.DoctorName, extraKeys).catch(() => {});
+      deleteMatchingQueues(datesToClear, record.DepartmentId, record.DoctorName, extraKeys).catch(() => {});
       if (prevRecord && oldNormDoc && (prevRecord.DepartmentId !== record.DepartmentId || oldNormDoc !== normNewDoc)) {
-        deleteMatchingQueuesFromFirestore(datesToClear, prevRecord.DepartmentId, prevRecord.DoctorName, extraKeys).catch(() => {});
+        deleteMatchingQueues(datesToClear, prevRecord.DepartmentId, prevRecord.DoctorName, extraKeys).catch(() => {});
       }
 
       setQueues((prev) => {
@@ -1066,8 +1068,8 @@ export default function App() {
     setEditingEvent(null);
     showToast('บันทึกข้อมูลเรียบร้อยแล้ว (อัปเดตโควตาและปฏิทินสัมพันธ์กันทันที)', 'success');
 
-    // Save to Firestore real-time cloud (synchronizes all computers immediately)
-    saveAbsenceToFirestore(record).catch(() => {});
+    // Save to primary database (Supabase or Firestore) for instant cross-device sync
+    saveAbsenceRecord(record).catch(() => {});
 
     // Asynchronously sync with Google Calendar / Apps Script in background
     const currentGasUrl = getSavedGASUrl();
@@ -1155,10 +1157,10 @@ export default function App() {
     setInspectingEvent(null);
     showToast('ยกเลิกรายการงดออกตรวจและโควตาคิวที่สัมพันธ์กันทั้ง 2 ฝั่งเรียบร้อยแล้ว', 'info');
 
-    // 3. Delete from Firestore real-time cloud for both absence and ALL matching walk-in quota docs
-    deleteAbsenceFromFirestore(id).catch(() => {});
+    // 3. Delete from primary database for both absence and ALL matching walk-in quota records
+    deleteAbsenceRecord(id).catch(() => {});
     if (datesToDeleteQueue.length > 0) {
-      deleteMatchingQueuesFromFirestore(
+      deleteMatchingQueues(
         datesToDeleteQueue,
         target.DepartmentId,
         target.DoctorName,
@@ -1224,12 +1226,12 @@ export default function App() {
           return next;
         });
         matchingIds.forEach((mId) => {
-          deleteAbsenceFromFirestore(mId).catch(() => {});
+          deleteAbsenceRecord(mId).catch(() => {});
         });
       }
 
-      // 3. Delete all matching queue docs from Firestore & broadcast
-      deleteMatchingQueuesFromFirestore([date], deptId, doctorName, matchedKeys).catch(() => {});
+      // 3. Delete all matching queue records from primary database & broadcast
+      deleteMatchingQueues([date], deptId, doctorName, matchedKeys).catch(() => {});
       showToast('ยกเลิกโควตาและรายการในปฏิทินที่สัมพันธ์กันเรียบร้อยแล้ว', 'info');
     },
     [requirePin, showToast]
@@ -1259,7 +1261,11 @@ export default function App() {
         return next;
       });
 
-      Promise.all(stamped.map((item) => saveCustomHolidayToFirestore(item))).catch(() => {});
+      Promise.all(stamped.map((item) => saveCustomHolidayRecord(item))).catch(() => {});
+      const currentGasUrl = getSavedGASUrl();
+      if (currentGasUrl) {
+        Promise.all(stamped.map((item) => saveCustomHolidayToGAS(currentGasUrl, item))).catch(() => {});
+      }
       showToast(
         stamped.length > 1
           ? `เพิ่มวันหยุดพิเศษโรงพยาบาล ${stamped.length} วันลงปฏิทินเรียบร้อยแล้ว`
@@ -1277,7 +1283,11 @@ export default function App() {
         saveCustomHolidaysToLocalStorage(next);
         return next;
       });
-      deleteCustomHolidayFromFirestore(id).catch(() => {});
+      deleteCustomHolidayRecord(id).catch(() => {});
+      const currentGasUrl = getSavedGASUrl();
+      if (currentGasUrl) {
+        deleteCustomHolidayFromGAS(currentGasUrl, id).catch(() => {});
+      }
       showToast('ลบวันหยุดพิเศษโรงพยาบาลออกจากปฏิทินแล้ว', 'info');
     },
     [showToast]
@@ -1483,6 +1493,8 @@ export default function App() {
         events={events}
         queues={queues}
         walkInCounts={walkInCounts}
+        customHolidays={customHolidays}
+        dbProvider={dbProvider}
         onImportData={handleImportData}
       />
 
