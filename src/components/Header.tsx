@@ -3,7 +3,6 @@ import {
   Calendar,
   List,
   BarChart2,
-  ClipboardList,
   Settings,
   Plus,
   Lock,
@@ -61,7 +60,6 @@ export const Header: React.FC<HeaderProps> = ({
     { id: 'calendar', label: 'ปฏิทินหลัก', icon: Calendar },
     { id: 'list', label: 'รายการทั้งหมด', icon: List },
     { id: 'dashboard', label: 'แดชบอร์ด', icon: BarChart2 },
-    { id: 'walkin-counter', label: 'นับ walk-in', icon: ClipboardList },
   ];
 
   return (

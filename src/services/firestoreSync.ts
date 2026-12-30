@@ -27,6 +27,8 @@ const COLLECTION_ABSENCES = 'absence_records';
 const COLLECTION_QUEUES = 'walk_in_quotas';
 const COLLECTION_WALKINS = 'daily_walk_in_counts';
 const COLLECTION_CUSTOM_HOLIDAYS = 'custom_holidays';
+const COLLECTION_SETTINGS = 'app_settings';
+const DOC_PIN_USERS = 'pin_users';
 
 // BroadcastChannel for instant zero-latency cross-tab synchronization on the same device
 const BROADCAST_CHANNEL_NAME = 'pcmc_doctor_absence_channel';
@@ -588,5 +590,53 @@ export const deleteCustomHolidayFromFirestore = async (id: string): Promise<void
     broadcastHospitalEvent('CUSTOM_HOLIDAY_DELETED', { id });
   } catch (err: any) {
     console.warn('Could not delete custom holiday from Firestore:', err.message);
+  }
+};
+
+/**
+ * Subscribe to real-time updates of department PIN user accounts across all hospital terminals.
+ */
+export const subscribeToPinUsers = (
+  onUpdate: (users: Record<string, string>) => void,
+  onError?: (err: Error) => void
+): Unsubscribe => {
+  try {
+    const docRef = doc(db, COLLECTION_SETTINGS, DOC_PIN_USERS);
+    return onSnapshot(
+      docRef,
+      (docSnap) => {
+        if (!docSnap.exists()) return;
+        const data = docSnap.data();
+        if (data && data.users && typeof data.users === 'object') {
+          onUpdate(data.users as Record<string, string>);
+        }
+      },
+      (error) => {
+        console.warn('Firestore pin_users listener note:', error.message);
+        if (onError) onError(error);
+      }
+    );
+  } catch (err: any) {
+    return () => {};
+  }
+};
+
+/**
+ * Persist updated department PIN user accounts to Firestore & broadcast to same-device tabs.
+ */
+export const savePinUsersToFirestore = async (
+  users: Record<string, string>,
+  updatedBy = 'หัวหน้าหน่วย (แอดมิน)'
+): Promise<void> => {
+  try {
+    const payload = {
+      users,
+      updatedBy: String(updatedBy).slice(0, 120),
+      updatedAt: new Date().toISOString(),
+    };
+    await setDoc(doc(db, COLLECTION_SETTINGS, DOC_PIN_USERS), payload);
+    broadcastHospitalEvent('PIN_USERS_SAVED', users);
+  } catch (err: any) {
+    console.warn('Could not save pin_users to Firestore:', err.message);
   }
 };

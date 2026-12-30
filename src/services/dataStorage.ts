@@ -26,6 +26,46 @@ export const PIN_USERS: Record<string, string> = {
 
 export const ADMIN_PIN = '4217';
 export const SCREENING_PIN = '4000';
+export const PIN_USERS_STORAGE_KEY = 'app_pin_users';
+
+export function normalizePinUsersMap(raw: unknown): Record<string, string> {
+  const result: Record<string, string> = {};
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const cleanKey = String(k || '').replace(/\D/g, '').trim();
+      const cleanName = String(v || '').trim();
+      if (cleanKey.length === 4 && cleanName) {
+        result[cleanKey] = cleanName;
+      }
+    }
+  }
+  if (Object.keys(result).length === 0) {
+    Object.assign(result, PIN_USERS);
+  }
+  // Always keep admin PIN 4217 available to prevent accidental admin lockout
+  if (!result[ADMIN_PIN]) {
+    result[ADMIN_PIN] = PIN_USERS[ADMIN_PIN] || 'หัวหน้าหน่วย (แอดมิน)';
+  }
+  return result;
+}
+
+export function getSavedPinUsers(): Record<string, string> {
+  try {
+    const saved = localStorage.getItem(PIN_USERS_STORAGE_KEY);
+    if (!saved) return { ...PIN_USERS };
+    return normalizePinUsersMap(JSON.parse(saved));
+  } catch {
+    return { ...PIN_USERS };
+  }
+}
+
+export function savePinUsersToLocalStorage(users: Record<string, string>): Record<string, string> {
+  const normalized = normalizePinUsersMap(users);
+  try {
+    localStorage.setItem(PIN_USERS_STORAGE_KEY, JSON.stringify(normalized));
+  } catch {}
+  return normalized;
+}
 
 export const DEFAULT_REASONS = [
   'OPD ปิดให้บริการ',

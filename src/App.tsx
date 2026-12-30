@@ -47,7 +47,12 @@ import {
   getInitialQueues,
   getInitialWalkInCounts,
   getHolidays,
+  ADMIN_PIN,
+  getSavedPinUsers,
+  savePinUsersToLocalStorage,
+  normalizePinUsersMap,
 } from './services/dataStorage';
+import { subscribeToPinUsers, savePinUsersToFirestore } from './services/firestoreSync';
 import {
   syncGoogleCalendarHolidays,
   getCustomHolidaysFromLocalStorage,
@@ -75,7 +80,6 @@ import { Header } from './components/Header';
 import { CalendarView } from './components/CalendarView';
 import { ListView } from './components/ListView';
 import { DashboardView } from './components/DashboardView';
-import { WalkInCounterView } from './components/WalkInCounterView';
 import { AdminSettingsView } from './components/AdminSettingsView';
 import { AbsenceFormModal } from './components/AbsenceFormModal';
 import { EventDetailModal } from './components/EventDetailModal';
@@ -192,6 +196,7 @@ export default function App() {
       return '';
     }
   });
+  const [pinUsers, setPinUsers] = useState<Record<string, string>>(() => getSavedPinUsers());
 
   const authPinRef = useRef(authPin);
   authPinRef.current = authPin;
@@ -400,6 +405,9 @@ export default function App() {
           saveCustomHolidaysToLocalStorage(next);
           return next;
         });
+      } else if (type === 'PIN_USERS_SAVED' && data) {
+        const normalized = savePinUsersToLocalStorage(data);
+        setPinUsers(normalized);
       }
     };
 
@@ -475,14 +483,50 @@ export default function App() {
       onRealtimeEvent: applyRealtimeEvent,
     });
 
+    // Real-time PIN users directory sync (edited by admin 4217)
+    const unsubPinUsers = subscribeToPinUsers((remoteUsers) => {
+      const normalized = savePinUsersToLocalStorage(remoteUsers);
+      setPinUsers(normalized);
+      const currentPin = authPinRef.current;
+      if (currentPin && normalized[currentPin] && normalized[currentPin] !== authNameRef.current) {
+        setAuthName(normalized[currentPin]);
+        try {
+          localStorage.setItem('app_auth_name', normalized[currentPin]);
+        } catch {}
+      }
+    });
+
     // Cross-tab broadcast listener on same machine (0ms latency between tabs/windows)
     const unsubBroadcast = subscribeToBroadcast(applyRealtimeEvent);
 
     return () => {
       unsubDb();
+      unsubPinUsers();
       unsubBroadcast();
     };
   }, []);
+
+  const handleSavePinUsers = useCallback(
+    (nextUsers: Record<string, string>) => {
+      if (authPinRef.current !== ADMIN_PIN) {
+        showToast('เฉพาะแอดมินรหัส 4217 เท่านั้นที่มีสิทธิ์แก้ไขรหัสผู้ใช้งาน', 'error');
+        return;
+      }
+      const normalized = normalizePinUsersMap(nextUsers);
+      savePinUsersToLocalStorage(normalized);
+      setPinUsers(normalized);
+      const currentAdminName = normalized[ADMIN_PIN];
+      if (currentAdminName && currentAdminName !== authNameRef.current) {
+        setAuthName(currentAdminName);
+        authNameRef.current = currentAdminName;
+        try {
+          localStorage.setItem('app_auth_name', currentAdminName);
+        } catch {}
+      }
+      savePinUsersToFirestore(normalized, authNameRef.current || 'หัวหน้าหน่วย (แอดมิน)').catch(() => {});
+    },
+    [showToast]
+  );
 
   // Action authorization helper
   const requirePin = useCallback((action: () => void) => {
@@ -1651,21 +1695,6 @@ export default function App() {
           />
         )}
 
-        {currentView === 'walkin-counter' && (
-          <WalkInCounterView
-            departments={departments}
-            deptMap={deptMap}
-            walkInCounts={walkInCounts}
-            queues={queues}
-            selectedDate={selectedDate}
-            onDateChange={setSelectedDate}
-            onUpdateCount={handleUpdateWalkInCount}
-            onResetCount={handleResetWalkInCount}
-            authPin={authPin}
-            onRequirePin={requirePin}
-          />
-        )}
-
         {currentView === 'admin-settings' && (
           <AdminSettingsView
             queues={queues}
@@ -1692,6 +1721,8 @@ export default function App() {
             onDeleteEvent={handleDeleteEvent}
             onSetDeptDailyQuota={handleSetDeptDailyQuota}
             onResetDeptDailyQuota={handleResetDeptDailyQuota}
+            pinUsers={pinUsers}
+            onSavePinUsers={handleSavePinUsers}
           />
         )}
       </main>
@@ -1704,6 +1735,7 @@ export default function App() {
           setPendingAction(null);
         }}
         onSuccess={handlePinSuccess}
+        pinUsers={pinUsers}
       />
 
       <AbsenceFormModal

@@ -1,17 +1,19 @@
 import React, { useState, useEffect } from 'react';
 import { X, Lock, ShieldCheck } from 'lucide-react';
-import { PIN_USERS } from '../services/dataStorage';
+import { getSavedPinUsers } from '../services/dataStorage';
 
 interface PinLoginModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: (pin: string, userName: string) => void;
+  pinUsers?: Record<string, string>;
 }
 
 export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
+  pinUsers,
 }) => {
   const [pin, setPin] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -30,7 +32,8 @@ export const PinLoginModal: React.FC<PinLoginModalProps> = ({
   const handleSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const cleanPin = pin.trim();
-    const userName = PIN_USERS[cleanPin];
+    const activeUsers = pinUsers && Object.keys(pinUsers).length > 0 ? pinUsers : getSavedPinUsers();
+    const userName = activeUsers[cleanPin];
     if (!userName) {
       setErrorMsg('รหัส PIN ไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง');
       return;

@@ -17,7 +17,11 @@ import {
   GitMerge,
   Ban,
   Edit3,
+  KeyRound,
+  Lock,
+  X,
 } from 'lucide-react';
+import { ADMIN_PIN, SCREENING_PIN, PIN_USERS } from '../services/dataStorage';
 import { AbsenceRecord, QueueRecord, Department, HolidayItem } from '../types';
 import {
   BUILT_IN_SPECIAL_OPD_CLOSURES,
@@ -52,6 +56,8 @@ interface AdminSettingsViewProps {
   onDeleteEvent?: (id: string) => void;
   onSetDeptDailyQuota?: (date: string, deptId: string, newMaxQuota: number) => void;
   onResetDeptDailyQuota?: (date: string, deptId: string) => void;
+  pinUsers?: Record<string, string>;
+  onSavePinUsers?: (nextUsers: Record<string, string>) => void;
 }
 
 const SHORT_THAI_MONTHS = [
@@ -99,7 +105,10 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   onDeleteEvent,
   onSetDeptDailyQuota,
   onResetDeptDailyQuota,
+  pinUsers = PIN_USERS,
+  onSavePinUsers,
 }) => {
+  const isAdmin = authPin === ADMIN_PIN;
   const [dailyQuotaDrafts, setDailyQuotaDrafts] = useState<Record<string, string>>({});
   const customOpdClosures = events
     .filter((e) => isOpdClosedRecord(e))
@@ -108,6 +117,15 @@ export const AdminSettingsView: React.FC<AdminSettingsViewProps> = ({
   const [copiedCode, setCopiedCode] = useState(false);
   const [deptsList, setDeptsList] = useState<Department[]>([...departments]);
   const [saveFeedback, setSaveFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  // User PIN management state (Admin 4217 only)
+  const [editingPinKey, setEditingPinKey] = useState<string | null>(null);
+  const [editPinCode, setEditPinCode] = useState<string>('');
+  const [editPinName, setEditPinName] = useState<string>('');
+  const [newPinCode, setNewPinCode] = useState<string>('');
+  const [newPinName, setNewPinName] = useState<string>('');
+  const [confirmDeletePin, setConfirmDeletePin] = useState<string | null>(null);
+  const [confirmResetPins, setConfirmResetPins] = useState<boolean>(false);
 
   // Custom Hospital Holiday form state
   const [holidayDateStart, setHolidayDateStart] = useState<string>(selectedDate);
@@ -281,6 +299,111 @@ function getEventsOptimized() {
     setTimeout(() => setCopiedCode(false), 2000);
   };
 
+  const sortedPinEntries = Object.entries(pinUsers).sort(([a], [b]) => {
+    if (a === ADMIN_PIN) return -1;
+    if (b === ADMIN_PIN) return 1;
+    if (a === SCREENING_PIN) return -1;
+    if (b === SCREENING_PIN) return 1;
+    return a.localeCompare(b);
+  });
+
+  const handleStartEditPin = (code: string, name: string) => {
+    setEditingPinKey(code);
+    setEditPinCode(code);
+    setEditPinName(name);
+    setConfirmDeletePin(null);
+  };
+
+  const handleSaveEditPin = () => {
+    if (!isAdmin || !onSavePinUsers || !editingPinKey) return;
+    const isEditingAdmin = editingPinKey === ADMIN_PIN;
+    const cleanCode = isEditingAdmin ? ADMIN_PIN : editPinCode.replace(/\D/g, '').trim();
+    const cleanName = editPinName.trim();
+    if (cleanCode.length !== 4) {
+      showFeedback('error', 'รหัส PIN ต้องเป็นตัวเลข 4 หลักเท่านั้น');
+      return;
+    }
+    if (!cleanName) {
+      showFeedback('error', 'กรุณาระบุชื่อแผนกหรือชื่อผู้ใช้งาน');
+      return;
+    }
+    if (cleanCode !== editingPinKey && pinUsers[cleanCode]) {
+      showFeedback('error', `มีรหัส ${cleanCode} อยู่ในระบบแล้ว กรุณาใช้รหัสอื่น`);
+      return;
+    }
+    const next: Record<string, string> = { ...pinUsers };
+    if (cleanCode !== editingPinKey) {
+      delete next[editingPinKey];
+    }
+    next[cleanCode] = cleanName;
+    onSavePinUsers(next);
+    setEditingPinKey(null);
+    showFeedback(
+      'success',
+      cleanCode !== editingPinKey
+        ? `เปลี่ยนรหัส ${editingPinKey} → ${cleanCode} (${cleanName}) เรียบร้อยแล้ว`
+        : `อัปเดตชื่อรหัส ${cleanCode} เป็น "${cleanName}" เรียบร้อยแล้ว`
+    );
+  };
+
+  const handleAddPinUser = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isAdmin || !onSavePinUsers) return;
+    const cleanCode = newPinCode.replace(/\D/g, '').trim();
+    const cleanName = newPinName.trim();
+    if (cleanCode.length !== 4) {
+      showFeedback('error', 'รหัส PIN ใหม่ต้องเป็นตัวเลข 4 หลัก');
+      return;
+    }
+    if (!cleanName) {
+      showFeedback('error', 'กรุณาระบุชื่อแผนก / ผู้ใช้งานสำหรับรหัสใหม่');
+      return;
+    }
+    if (pinUsers[cleanCode]) {
+      showFeedback('error', `รหัส ${cleanCode} มีอยู่ในระบบแล้ว`);
+      return;
+    }
+    const next: Record<string, string> = { ...pinUsers, [cleanCode]: cleanName };
+    onSavePinUsers(next);
+    setNewPinCode('');
+    setNewPinName('');
+    showFeedback('success', `เพิ่มรหัสผู้ใช้งาน ${cleanCode} (${cleanName}) เรียบร้อยแล้ว`);
+  };
+
+  const handleDeletePinUser = (code: string) => {
+    if (!isAdmin || !onSavePinUsers || code === ADMIN_PIN) return;
+    const next: Record<string, string> = { ...pinUsers };
+    const removedName = next[code];
+    delete next[code];
+    onSavePinUsers(next);
+    setConfirmDeletePin(null);
+    showFeedback('success', `ลบรหัสผู้ใช้งาน ${code} (${removedName || ''}) เรียบร้อยแล้ว`);
+  };
+
+  const handleResetPinUsers = () => {
+    if (!isAdmin || !onSavePinUsers) return;
+    onSavePinUsers({ ...PIN_USERS });
+    setConfirmResetPins(false);
+    setEditingPinKey(null);
+    showFeedback('success', 'คืนค่ารหัสผู้ใช้งานทั้งหมดเป็นค่าเริ่มต้นเรียบร้อยแล้ว');
+  };
+
+  if (!isAdmin) {
+    return (
+      <div className="flex-1 flex items-center justify-center p-6">
+        <div className="max-w-sm w-full bg-white rounded-2xl border border-rose-200 p-6 text-center shadow-xs space-y-2.5">
+          <div className="w-11 h-11 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+            <Lock className="w-5 h-5" />
+          </div>
+          <h3 className="text-base font-extrabold text-slate-900">จำกัดสิทธิ์เฉพาะแอดมิน</h3>
+          <p className="text-xs text-slate-600 leading-relaxed">
+            หน้า “ตัวควบคุม &amp; บริหารจัดการคิว” เปิดให้เข้าถึงและแก้ไขข้อมูลได้เฉพาะผู้ใช้งานรหัส <strong>4217</strong> เท่านั้น
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex-1 overflow-y-auto p-4 md:p-8 w-full max-w-5xl mx-auto space-y-8">
       {/* Title */}
@@ -295,7 +418,7 @@ function getEventsOptimized() {
             </h2>
           </div>
           <p className="text-slate-500 text-xs font-medium">
-            จัดการโควตาคิวประจำวัน กำหนดวันหยุดพิเศษโรงพยาบาล ตั้งค่าเหตุผลการงดตรวจ และสีประจำแผนก
+            จัดการรหัสผู้ใช้งาน โควตาคิวประจำวัน กำหนดวันหยุดพิเศษโรงพยาบาล ตั้งค่าเหตุผลการงดตรวจ และสีประจำแผนก
           </p>
         </div>
 
@@ -910,8 +1033,209 @@ function getEventsOptimized() {
           </div>
         </div>
 
-        {/* RIGHT COLUMN: Reasons list and Optimization Guide (5 cols) */}
+        {/* RIGHT COLUMN: User PIN Management, Reasons list and Optimization Guide (5 cols) */}
         <div className="lg:col-span-5 space-y-6">
+          {/* User PIN Management Card (Admin 4217 only) */}
+          <div className="bg-white rounded-2xl shadow-xs border border-teal-200 overflow-hidden">
+            <div className="bg-teal-50/80 px-5 py-3.5 border-b border-teal-100 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="bg-teal-700 p-2 rounded-lg text-white shrink-0">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="font-bold text-slate-900 text-sm truncate">
+                    จัดการรหัสผู้ใช้งาน (PIN)
+                  </h3>
+                  <p className="text-[10.5px] text-teal-800/80 font-medium">
+                    ทั้งหมด {sortedPinEntries.length} รหัส · แก้ไขได้เฉพาะแอดมิน 4217
+                  </p>
+                </div>
+              </div>
+              {confirmResetPins ? (
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleResetPinUsers}
+                    className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10.5px] font-bold cursor-pointer"
+                  >
+                    ยืนยันคืนค่า
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetPins(false)}
+                    className="px-2 py-1 bg-white border border-slate-200 text-slate-600 rounded text-[10.5px] font-bold cursor-pointer"
+                  >
+                    ยกเลิก
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetPins(true)}
+                  className="px-2 py-1 rounded-lg bg-white border border-teal-200 hover:bg-teal-50 text-teal-800 text-[10.5px] font-bold cursor-pointer shrink-0"
+                  title="คืนค่ารหัสเริ่มต้นทั้งหมด"
+                >
+                  คืนค่าเดิม
+                </button>
+              )}
+            </div>
+
+            <div className="p-3 space-y-1.5 max-h-[340px] overflow-y-auto">
+              {sortedPinEntries.map(([code, name]) => {
+                const isEditingThis = editingPinKey === code;
+                const isRootAdmin = code === ADMIN_PIN;
+                const isScreening = code === SCREENING_PIN;
+
+                if (isEditingThis) {
+                  return (
+                    <div
+                      key={code}
+                      className="flex flex-col gap-1.5 bg-teal-50/70 p-2 rounded-xl border border-teal-300"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={4}
+                          value={editPinCode}
+                          disabled={isRootAdmin}
+                          onChange={(e) => setEditPinCode(e.target.value.replace(/\D/g, ''))}
+                          className={`w-[66px] border rounded-lg px-2 py-1 text-xs font-mono font-bold text-center outline-none ${
+                            isRootAdmin
+                              ? 'bg-slate-100 border-slate-200 text-slate-500 cursor-not-allowed'
+                              : 'bg-white border-teal-300 text-slate-900 focus:border-teal-600'
+                          }`}
+                          placeholder="PIN"
+                        />
+                        <input
+                          type="text"
+                          value={editPinName}
+                          onChange={(e) => setEditPinName(e.target.value)}
+                          className="flex-1 min-w-0 bg-white border border-teal-300 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 outline-none focus:border-teal-600"
+                          placeholder="ชื่อแผนก / ผู้ใช้งาน"
+                        />
+                      </div>
+                      <div className="flex items-center justify-end gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setEditingPinKey(null)}
+                          className="px-2.5 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-600 rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" /> ยกเลิก
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSaveEditPin}
+                          className="px-2.5 py-1 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Check className="w-3 h-3" /> บันทึก
+                        </button>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div
+                    key={code}
+                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border ${
+                      isRootAdmin
+                        ? 'bg-amber-50/60 border-amber-200'
+                        : 'bg-slate-50/80 border-slate-200/80 hover:border-slate-300'
+                    }`}
+                  >
+                    <span className="font-mono font-bold text-xs px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-900 tabular-nums shrink-0">
+                      {code}
+                    </span>
+                    <div className="flex-1 min-w-0 flex items-center gap-1.5">
+                      <span className="text-xs font-semibold text-slate-800 truncate">{name}</span>
+                      {isRootAdmin && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 whitespace-nowrap shrink-0">
+                          แอดมินหลัก
+                        </span>
+                      )}
+                      {isScreening && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 whitespace-nowrap shrink-0">
+                          แจ้ง OPD ปิด
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {confirmDeletePin === code ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDeletePinUser(code)}
+                            className="px-2 py-0.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10.5px] font-bold cursor-pointer"
+                          >
+                            ลบ
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePin(null)}
+                            className="px-1.5 py-0.5 bg-white border border-slate-200 text-slate-600 rounded text-[10.5px] font-bold cursor-pointer"
+                          >
+                            ยกเลิก
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleStartEditPin(code, name)}
+                            className="p-1 text-slate-500 hover:text-teal-700 hover:bg-teal-50 rounded cursor-pointer"
+                            title={isRootAdmin ? 'แก้ไขชื่อแอดมิน' : 'แก้ไขรหัสหรือชื่อผู้ใช้'}
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          {!isRootAdmin && (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePin(code)}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded cursor-pointer"
+                              title="ลบรหัสผู้ใช้งานนี้"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <form
+              onSubmit={handleAddPinUser}
+              className="p-3 bg-slate-50 border-t border-slate-100 flex items-center gap-1.5"
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={newPinCode}
+                onChange={(e) => setNewPinCode(e.target.value.replace(/\D/g, ''))}
+                placeholder="PIN 4 หลัก"
+                className="w-[78px] bg-white border border-slate-200 rounded-lg px-2 py-1.5 text-xs font-mono font-bold text-center text-slate-800 outline-none focus:border-teal-600 shrink-0"
+              />
+              <input
+                type="text"
+                value={newPinName}
+                onChange={(e) => setNewPinName(e.target.value)}
+                placeholder="ชื่อแผนก / ผู้ใช้งานใหม่..."
+                className="flex-1 min-w-0 bg-white border border-slate-200 rounded-lg px-2.5 py-1.5 text-xs font-medium text-slate-800 outline-none focus:border-teal-600"
+              />
+              <button
+                type="submit"
+                className="px-2.5 py-1.5 bg-teal-700 hover:bg-teal-800 text-white rounded-lg text-xs font-bold flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>เพิ่ม</span>
+              </button>
+            </form>
+          </div>
+
           {/* Reasons configuration */}
           <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
             <div className="bg-slate-50 px-5 py-3.5 border-b border-slate-100 flex items-center gap-2.5">
@@ -979,7 +1303,7 @@ function getEventsOptimized() {
 
             <div className="text-[11px] text-slate-300 space-y-1.5 leading-relaxed">
               <p>
-                ✓ <strong>ลด Latency สู่ระดับ 0ms:</strong> ใช้ Optimistic UI ในการคลิกนับ Walk-in และตัดคิว ตอบสนองทันทีโดยไม่ต้องรอโหลด
+                ✓ <strong>ลด Latency สู่ระดับ 0ms:</strong> ใช้ Optimistic UI ในการคลิกตัดคิวและคืนคิว ตอบสนองทันทีโดยไม่ต้องรอโหลด
               </p>
               <p>
                 ✓ <strong>แก้ Memory Leaks:</strong> ทำลาย Chart.js และ Timers เก่าทุกครั้งเมื่อเปลี่ยนหน้า ไม่กินแรมเครื่อง

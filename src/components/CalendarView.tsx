@@ -1741,17 +1741,6 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     </span>
                     <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onSelectView('walkin-counter')}
-                    className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-600 hover:bg-slate-50 hover:text-[#0d5c54] cursor-pointer transition-colors"
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <ClipboardList className="w-4 h-4 text-slate-400" />
-                      <span>นับ walk-in ประจำวัน</span>
-                    </span>
-                    <ChevronRight className="w-3.5 h-3.5 text-slate-300" />
-                  </button>
                 </>
               )}
             </div>
