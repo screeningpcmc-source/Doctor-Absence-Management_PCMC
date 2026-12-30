@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { X, Edit3, Stethoscope, Trash2, Lock, ShieldCheck } from 'lucide-react';
 import { AbsenceRecord, Department, HolidayItem } from '../types';
-import { normalizeTimeType } from '../utils/absence-logic';
+import { normalizeTimeType, canManageOpdClosure } from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
 
 interface EventDetailModalProps {
@@ -55,6 +55,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
   const isWalkIn = event.Reason === 'จำกัดเคส walk-in' || event.Reason === 'ระบบโควตา Walk-in';
   const isClinicClosed = event.Reason === 'คลินิกปิดให้บริการ';
   const isOpdClosed = event.Reason === 'OPD ปิดให้บริการ' || event.DepartmentId === 'all_opd';
+  const canManageThisEvent = !isOpdClosed || canManageOpdClosure(authPin);
 
   const baseDoctorTitle = isOpdClosed
     ? 'OPD ปิดให้บริการ (ทุกแผนก)'
@@ -262,7 +263,7 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
 
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2.5">
             <div className="flex items-center gap-2">
-              {onDelete && !confirmingDelete && (
+              {onDelete && !confirmingDelete && canManageThisEvent && (
                 <button
                   onClick={handleDeleteClick}
                   className="px-3 py-1.5 text-xs font-bold text-rose-600 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer"
@@ -276,6 +277,10 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
               {!isLoggedIn ? (
                 <span className="text-[10px] text-amber-700 font-bold bg-amber-50 border border-amber-200 px-2 py-0.5 rounded flex items-center gap-1">
                   <Lock className="w-3 h-3 text-amber-500" /> โหมดดูข้อมูล
+                </span>
+              ) : !canManageThisEvent ? (
+                <span className="text-[10px] text-rose-700 font-bold bg-rose-50 border border-rose-200 px-2 py-0.5 rounded flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-rose-500" /> เฉพาะรหัส 4217 และ 4000
                 </span>
               ) : (
                 <span className="text-[10px] text-emerald-800 font-bold bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded flex items-center gap-1">
@@ -291,14 +296,16 @@ export const EventDetailModal: React.FC<EventDetailModalProps> = ({
               >
                 ปิดหน้าต่าง
               </button>
-              <button
-                onClick={handleEditClick}
-                className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
-                title={isLoggedIn ? 'แก้ไขข้อมูลรายการนี้' : 'ต้องเข้าสู่ระบบ PIN ก่อนแก้ไขข้อมูล'}
-              >
-                {isLoggedIn ? <Edit3 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-teal-200" />}
-                <span>แก้ไขข้อมูล</span>
-              </button>
+              {canManageThisEvent && (
+                <button
+                  onClick={handleEditClick}
+                  className="px-4 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer transition-all active:scale-95"
+                  title={isLoggedIn ? 'แก้ไขข้อมูลรายการนี้' : 'ต้องเข้าสู่ระบบ PIN ก่อนแก้ไขข้อมูล'}
+                >
+                  {isLoggedIn ? <Edit3 className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-teal-200" />}
+                  <span>แก้ไขข้อมูล</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

@@ -19,6 +19,7 @@ import {
   ALL_OPD_DEPT_ID,
   OPD_CLOSED_REASON,
   isOpdClosedRecord,
+  canManageOpdClosure,
   getOpdClosureShiftLabel,
 } from '../utils/absence-logic';
 import { getHolidayForDate } from '../services/holidaysService';
@@ -36,6 +37,7 @@ interface AbsenceFormModalProps {
   existingEvents?: AbsenceRecord[];
   selectedDate: string;
   authName: string;
+  authPin?: string;
 }
 
 export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
@@ -51,7 +53,9 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   existingEvents = [],
   selectedDate,
   authName,
+  authPin,
 }) => {
+  const canManageOpd = canManageOpdClosure(authPin);
   const [deptId, setDeptId] = useState('');
   const [reason, setReason] = useState('');
   const [prefix, setPrefix] = useState('นพ.');
@@ -126,17 +130,24 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setNote(initialData.Note || '');
     } else {
       const presetIsOpd =
-        presetOptions?.reason === OPD_CLOSED_REASON ||
-        presetOptions?.departmentId === ALL_OPD_DEPT_ID;
+        canManageOpd &&
+        (presetOptions?.reason === OPD_CLOSED_REASON ||
+          presetOptions?.departmentId === ALL_OPD_DEPT_ID);
+      const fallbackReason =
+        reasons.find((r) => r !== OPD_CLOSED_REASON) || 'ลาพักผ่อนส่วนตัว';
       setDeptId(
         presetIsOpd
           ? ALL_OPD_DEPT_ID
-          : presetOptions?.departmentId || departments[0]?.id || 'internal'
+          : presetOptions?.departmentId && presetOptions.departmentId !== ALL_OPD_DEPT_ID
+          ? presetOptions.departmentId
+          : departments[0]?.id || 'internal'
       );
       setReason(
         presetIsOpd
           ? OPD_CLOSED_REASON
-          : presetOptions?.reason || reasons[0] || 'ลาพักผ่อนส่วนตัว'
+          : presetOptions?.reason && presetOptions.reason !== OPD_CLOSED_REASON
+          ? presetOptions.reason
+          : fallbackReason
       );
       setPrefix('นพ.');
       setDoctorName('');
@@ -154,7 +165,7 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
       setNotificationStatus('โทรแจ้งสำเร็จทั้งหมด');
       setNote('');
     }
-  }, [initialData, presetOptions, isOpen, selectedDate, departments, reasons]);
+  }, [initialData, presetOptions, isOpen, selectedDate, departments, reasons, canManageOpd]);
 
   const isOpdClosed = reason === OPD_CLOSED_REASON;
   const isWalkIn = !isOpdClosed && (reason === 'จำกัดเคส walk-in' || reason === 'ระบบโควตา Walk-in');
@@ -245,6 +256,10 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
   };
 
   const handleReasonChange = (nextReason: string) => {
+    if (nextReason === OPD_CLOSED_REASON && !canManageOpd) {
+      setFormError('เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์แจ้ง OPD ปิดให้บริการ');
+      return;
+    }
     setReason(nextReason);
     if (nextReason === OPD_CLOSED_REASON) {
       setDeptId(ALL_OPD_DEPT_ID);
@@ -266,6 +281,10 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
     setFormError('');
     if (!authName) {
       setFormError('กรุณาเข้าสู่ระบบด้วยรหัส PIN ก่อนบันทึกข้อมูล');
+      return;
+    }
+    if (isOpdClosed && !canManageOpd) {
+      setFormError('เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์แจ้งหรือแก้ไข OPD ปิดให้บริการ');
       return;
     }
     if (!isOpdClosed && !deptId) {
@@ -357,29 +376,31 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 md:p-6 space-y-4 max-h-[80vh] overflow-y-auto">
-          {/* Quick Mode Switcher */}
-          <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
-            <button
-              type="button"
-              onClick={() => {
-                if (isOpdClosed) handleReasonChange(reasons.find((r) => r !== OPD_CLOSED_REASON) || 'ลาพักผ่อนส่วนตัว');
-              }}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                !isOpdClosed ? 'bg-white text-teal-800 shadow-2xs' : 'text-slate-500 hover:text-slate-700'
-              }`}
-            >
-              แพทย์งดตรวจ / โควตารายแผนก
-            </button>
-            <button
-              type="button"
-              onClick={() => handleReasonChange(OPD_CLOSED_REASON)}
-              className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
-                isOpdClosed ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-500 hover:text-rose-700'
-              }`}
-            >
-              OPD ปิดให้บริการ (ทุกแผนก)
-            </button>
-          </div>
+          {/* Quick Mode Switcher (OPD closure tab restricted to PINs 4217 & 4000) */}
+          {canManageOpd && (
+            <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isOpdClosed) handleReasonChange(reasons.find((r) => r !== OPD_CLOSED_REASON) || 'ลาพักผ่อนส่วนตัว');
+                }}
+                className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  !isOpdClosed ? 'bg-white text-teal-800 shadow-2xs' : 'text-slate-500 hover:text-slate-700'
+                }`}
+              >
+                แพทย์งดตรวจ / โควตารายแผนก
+              </button>
+              <button
+                type="button"
+                onClick={() => handleReasonChange(OPD_CLOSED_REASON)}
+                className={`py-1.5 px-3 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                  isOpdClosed ? 'bg-rose-600 text-white shadow-2xs' : 'text-slate-500 hover:text-rose-700'
+                }`}
+              >
+                OPD ปิดให้บริการ (ทุกแผนก)
+              </button>
+            </div>
+          )}
 
           {/* 1. Department (hidden when OPD closed = all departments) */}
           {isOpdClosed ? (
@@ -458,11 +479,13 @@ export const AbsenceFormModal: React.FC<AbsenceFormModalProps> = ({
                 className="w-full bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-lg p-2.5 font-bold outline-none focus:border-teal-500 cursor-pointer"
                 required
               >
-                {reasons.map((r) => (
-                  <option key={r} value={r}>
-                    {r}
-                  </option>
-                ))}
+                {reasons
+                  .filter((r) => canManageOpd || r !== OPD_CLOSED_REASON)
+                  .map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
               </select>
             </div>
 

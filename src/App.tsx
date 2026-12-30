@@ -67,6 +67,7 @@ import {
   ALL_OPD_DEPT_ID,
   OPD_CLOSED_REASON,
   isOpdClosedRecord,
+  canManageOpdClosure,
   findConflictingOpdClosures,
   getRegularDailyDeptQuota,
 } from './utils/absence-logic';
@@ -994,6 +995,13 @@ export default function App() {
 
     // 1.5 Prevent duplicate doctor entries or duplicate OPD closures on overlapping date & shift
     if (isOpdClosedRecord(record)) {
+      if (!canManageOpdClosure(activePin)) {
+        showToast(
+          'เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์แจ้งหรือแก้ไข OPD ปิดให้บริการ',
+          'error'
+        );
+        return;
+      }
       const opdConflicts = findConflictingOpdClosures(record, eventsRef.current, record.ID);
       if (opdConflicts.length > 0) {
         showToast(
@@ -1249,6 +1257,14 @@ export default function App() {
 
     const target = eventsRef.current.find((e) => e.ID === id);
     if (!target) return;
+
+    if (isOpdClosedRecord(target) && !canManageOpdClosure(activePin)) {
+      showToast(
+        'เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์ยกเลิกรายการ OPD ปิดให้บริการ',
+        'error'
+      );
+      return;
+    }
 
     // 1. Remove from events state & persist immediately
     const remainingEvents = eventsRef.current.filter((e) => e.ID !== id);
@@ -1515,6 +1531,13 @@ export default function App() {
 
   const handleOpenEdit = (record: AbsenceRecord) => {
     requirePin(() => {
+      if (isOpdClosedRecord(record) && !canManageOpdClosure(authPinRef.current)) {
+        showToast(
+          'เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์แก้ไขการแจ้ง OPD ปิดให้บริการ',
+          'error'
+        );
+        return;
+      }
       setPresetFormOptions(null);
       setEditingEvent(record);
       setIsFormModalOpen(true);
@@ -1523,6 +1546,15 @@ export default function App() {
 
   const handleOpenAdd = (preset?: { departmentId?: string; reason?: string }) => {
     requirePin(() => {
+      const presetIsOpd =
+        preset?.reason === OPD_CLOSED_REASON || preset?.departmentId === ALL_OPD_DEPT_ID;
+      if (presetIsOpd && !canManageOpdClosure(authPinRef.current)) {
+        showToast(
+          'เฉพาะผู้ใช้งานรหัส 4217 และ 4000 เท่านั้นที่มีสิทธิ์แจ้ง OPD ปิดให้บริการ',
+          'error'
+        );
+        return;
+      }
       setEditingEvent(null);
       setPresetFormOptions(preset || null);
       setIsFormModalOpen(true);
@@ -1694,6 +1726,7 @@ export default function App() {
         existingEvents={events}
         selectedDate={selectedDate}
         authName={authName}
+        authPin={authPin}
       />
 
       <EventDetailModal

@@ -42,12 +42,16 @@ import {
   TIME_SHIFT_FILTER_OPTIONS,
   type TimeShiftFilter,
   isOpdClosedRecord,
+  canManageOpdClosure,
   getEffectiveOpdClosuresForDate,
   getOpdClosureShiftLabel,
   REGULAR_DAILY_DEPT_QUOTAS,
   getRegularDailyDeptQuota,
   isRegularDeptWalkInActiveOnDate,
   shouldHideFromAbsentDoctorList,
+  isWalkInQuotaEvent,
+  doesQueueMatchEvent,
+  shouldShowQueueForShift,
 } from '../utils/absence-logic';
 
 interface CalendarViewProps {
@@ -386,28 +390,8 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     for (const q of queues) {
       if (q.Date !== selectedDate) continue;
       if (selectedDeptFilter !== 'all' && q.DepartmentId !== selectedDeptFilter) continue;
-      if (selectedTimeFilter !== 'all') {
-        const matchingEvts = events.filter((e) => {
-          const inRange = e.DateStart <= q.Date && (e.DateEnd || e.DateStart) >= q.Date;
-          const sameDept = e.DepartmentId === q.DepartmentId;
-          const sameDoc =
-            !q.DoctorName ||
-            q.DoctorName === '-' ||
-            normalizeDoctorName(e.DoctorName) === normalizeDoctorName(q.DoctorName);
-          return inRange && sameDept && sameDoc;
-        });
-        const isStandingDeptQueue =
-          (!q.DoctorName || q.DoctorName === '-') &&
-          Boolean(getRegularDailyDeptQuota(q.DepartmentId));
-        const matchesViaEvent = matchingEvts.some((evt) => matchesTimeFilter(evt, selectedTimeFilter));
-        const matchesViaStandingRule =
-          isStandingDeptQueue &&
-          selectedTimeFilter === 'in' &&
-          matchingEvts.length === 0 &&
-          isRegularDeptWalkInActiveOnDate(q.DepartmentId, q.Date, events, holidays);
-        if (!matchesViaEvent && !matchesViaStandingRule) {
-          continue;
-        }
+      if (!shouldShowQueueForShift(q, selectedTimeFilter, events, holidays)) {
+        continue;
       }
       const key = `${q.Date}_${q.DepartmentId}_${normalizeDoctorName(q.DoctorName)}`;
       if (!map.has(key)) {
@@ -430,11 +414,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
       if (selectedDeptFilter !== 'all' && evt.DepartmentId !== selectedDeptFilter) continue;
       if (!matchesTimeFilter(evt, selectedTimeFilter)) continue;
 
-      const isWalkIn =
-        evt.Reason === 'จำกัดเคส walk-in' ||
-        evt.Reason === 'ระบบโควตา Walk-in' ||
-        Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
-      if (!isWalkIn) continue;
+      if (!isWalkInQuotaEvent(evt)) continue;
 
       const normDoc = normalizeDoctorName(evt.DoctorName);
       const key = `${selectedDate}_${evt.DepartmentId}_${normDoc}`;
@@ -777,15 +757,9 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
     const isFull = currentQ === 0;
     const fillPercent = Math.max(0, Math.min(100, Math.round((currentQ / maxQ) * 100)));
 
-    const matchingEvt = events.find((e) => {
-      const inRange = e.DateStart <= q.Date && (e.DateEnd || e.DateStart) >= q.Date;
-      const sameDept = e.DepartmentId === q.DepartmentId;
-      const sameDoc =
-        !q.DoctorName ||
-        q.DoctorName === '-' ||
-        normalizeDoctorName(e.DoctorName) === normalizeDoctorName(q.DoctorName);
-      return inRange && sameDept && sameDoc;
-    });
+    const matchingEvt = events.find(
+      (e) => isWalkInQuotaEvent(e) && doesQueueMatchEvent(q, e)
+    );
 
     const specText =
       matchingEvt?.Specialty &&
@@ -1160,7 +1134,7 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                 </div>
               </div>
 
-              {onEditEvent && (
+              {onEditEvent && canManageOpdClosure(authPin) && (
                 <button
                   type="button"
                   onClick={() => onEditEvent(closure)}
@@ -1944,12 +1918,12 @@ export const CalendarView: React.FC<CalendarViewProps> = ({
                     )}
                   </div>
 
-                  {onOpenOpdClosureModal && (
+                  {onOpenOpdClosureModal && canManageOpdClosure(authPin) && (
                     <button
                       type="button"
                       onClick={onOpenOpdClosureModal}
                       className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-                      title="แจ้งวัน OPD ปิดให้บริการเพิ่มเติม"
+                      title="แจ้งวัน OPD ปิดให้บริการเพิ่มเติม (เฉพาะรหัส 4217 และ 4000)"
                     >
                       <Ban className="w-3.5 h-3.5" />
                       <span>แจ้ง OPD ปิด</span>

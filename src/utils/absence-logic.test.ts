@@ -23,6 +23,9 @@ import {
   getRegularDailyDeptQuota,
   isRegularDeptWalkInActiveOnDate,
   shouldHideFromAbsentDoctorList,
+  canManageOpdClosure,
+  doesQueueMatchEvent,
+  shouldShowQueueForShift,
   AbsenceRecord,
 } from './absence-logic.ts';
 
@@ -355,3 +358,69 @@ test('Regular daily in-hours walk-in quotas apply to obs (10) and gyn (15) and s
   assert.equal(shouldHideFromAbsentDoctorList(obsDocWalkIn), false); // specific doctor stays visible
   assert.equal(shouldHideFromAbsentDoctorList(surgeryDeptWalkIn), false); // non-standing dept stays visible
 });
+
+test('shouldShowQueueForShift prevents in-hours standing obs quota from leaking into after-hours', () => {
+  const obsQueue = { Date: '2026-12-30', DepartmentId: 'obs', DoctorName: '-' };
+  const afterHoursNonWalkIn = makeRec({
+    ID: 'OBS-OUT-1',
+    DepartmentId: 'obs',
+    DoctorName: 'นพ.กฤตกาล เตลผล',
+    Reason: 'อื่นๆโปรดระบุ',
+    DateStart: '2026-12-30',
+    DateEnd: '2026-12-30',
+    TimeType: 'out',
+  });
+  const afterHoursNoWalkIn = makeRec({
+    ID: 'OBS-OUT-2',
+    DepartmentId: 'obs',
+    DoctorName: 'พญ.กนิษฐา กิจสมบัติ',
+    Reason: 'งดรับ walk-in',
+    DateStart: '2026-12-30',
+    DateEnd: '2026-12-30',
+    TimeType: 'out',
+  });
+  const dayEvents = [afterHoursNonWalkIn, afterHoursNoWalkIn];
+
+  // Dept-level standing queue must NOT match named doctors
+  assert.equal(doesQueueMatchEvent(obsQueue, afterHoursNonWalkIn), false);
+  assert.equal(doesQueueMatchEvent(obsQueue, afterHoursNoWalkIn), false);
+
+  // Must NOT appear in 'out' or 'out_weekend'
+  assert.equal(shouldShowQueueForShift(obsQueue, 'out', dayEvents, []), false);
+  assert.equal(shouldShowQueueForShift(obsQueue, 'out_weekend', dayEvents, []), false);
+
+  // Still appears in 'in' and 'all' on a working weekday
+  assert.equal(shouldShowQueueForShift(obsQueue, 'in', dayEvents, []), true);
+  assert.equal(shouldShowQueueForShift(obsQueue, 'all', dayEvents, []), true);
+
+  // Hidden even in 'all' on a weekend / OPD closure date (2026-12-31)
+  const obsQueueOpdClosed = { Date: '2026-12-31', DepartmentId: 'obs', DoctorName: '-' };
+  assert.equal(shouldShowQueueForShift(obsQueueOpdClosed, 'all', [], []), false);
+
+  // Explicit after-hours dept-level walk-in quota SHOULD appear in 'out'
+  const explicitAfterHoursDeptWalkIn = makeRec({
+    ID: 'OBS-OUT-WALKIN',
+    DepartmentId: 'obs',
+    DoctorName: '-',
+    Reason: 'จำกัดเคส walk-in',
+    WalkInQuota: 5,
+    DateStart: '2026-12-30',
+    DateEnd: '2026-12-30',
+    TimeType: 'out',
+  });
+  assert.equal(
+    shouldShowQueueForShift(obsQueue, 'out', [...dayEvents, explicitAfterHoursDeptWalkIn], []),
+    true
+  );
+});
+
+test('canManageOpdClosure allows only user codes 4217 and 4000', () => {
+  assert.equal(canManageOpdClosure('4217'), true);
+  assert.equal(canManageOpdClosure('4000'), true);
+  assert.equal(canManageOpdClosure(' 4217 '), true);
+  assert.equal(canManageOpdClosure('4265'), false);
+  assert.equal(canManageOpdClosure('4118'), false);
+  assert.equal(canManageOpdClosure(''), false);
+  assert.equal(canManageOpdClosure(undefined), false);
+});
+

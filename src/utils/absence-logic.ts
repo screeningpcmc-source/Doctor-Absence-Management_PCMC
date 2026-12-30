@@ -99,6 +99,12 @@ export function doTimeShiftsOverlap(
 
 export const ALL_OPD_DEPT_ID = 'all_opd';
 export const OPD_CLOSED_REASON = 'OPD ปิดให้บริการ';
+export const OPD_CLOSURE_ALLOWED_PINS: ReadonlyArray<string> = ['4217', '4000'];
+
+export function canManageOpdClosure(pin?: string | null): boolean {
+  if (!pin) return false;
+  return OPD_CLOSURE_ALLOWED_PINS.includes(String(pin).trim());
+}
 
 export function isOpdClosedRecord(evt: Partial<AbsenceRecord>): boolean {
   return evt.Reason === OPD_CLOSED_REASON || evt.DepartmentId === ALL_OPD_DEPT_ID;
@@ -335,16 +341,67 @@ export function isRegularDeptWalkInActiveOnDate(
  * Hide department-level walk-in quota records belonging to standing daily quota departments
  * (obs, gyn) from the "รายชื่อแพทย์ที่งดออกตรวจ" list so they appear ONLY in the quota card bar.
  */
+export function isWalkInQuotaEvent(evt: Partial<AbsenceRecord>): boolean {
+  return (
+    evt.Reason === 'จำกัดเคส walk-in' ||
+    evt.Reason === 'ระบบโควตา Walk-in' ||
+    Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0)
+  );
+}
+
+/**
+ * Strictly match a QueueRecord to an AbsenceRecord by date range, department,
+ * and normalized doctor name (keeping dept-level '-' separate from named doctors).
+ */
+export function doesQueueMatchEvent(
+  q: { Date: string; DepartmentId: string; DoctorName?: string },
+  evt: Partial<AbsenceRecord>
+): boolean {
+  if (!evt.DateStart || evt.DepartmentId !== q.DepartmentId) return false;
+  const dateEnd = evt.DateEnd || evt.DateStart;
+  if (evt.DateStart > q.Date || dateEnd < q.Date) return false;
+  return normalizeDoctorName(evt.DoctorName) === normalizeDoctorName(q.DoctorName);
+}
+
+/**
+ * Determine whether a saved QueueRecord should appear under the active shift filter.
+ * - Matches ONLY walk-in quota events with the exact same doctor/dept scope (never unrelated absences).
+ * - Standing daily in-hours dept quotas (obs: 10, gyn: 15) apply ONLY to 'all' or 'in' on eligible weekdays,
+ *   unless an explicit dept-level walk-in quota event exists for another shift.
+ */
+export function shouldShowQueueForShift(
+  q: { Date: string; DepartmentId: string; DoctorName?: string },
+  shiftFilter: TimeShiftFilter,
+  events: ReadonlyArray<AbsenceRecord>,
+  holidays: ReadonlyArray<{ start: string }> = []
+): boolean {
+  const matchingWalkInEvts = events.filter(
+    (evt) => isWalkInQuotaEvent(evt) && doesQueueMatchEvent(q, evt)
+  );
+
+  if (matchingWalkInEvts.length > 0) {
+    if (shiftFilter === 'all') return true;
+    return matchingWalkInEvts.some((evt) => matchesTimeFilter(evt, shiftFilter));
+  }
+
+  const isStandingDeptQueue =
+    normalizeDoctorName(q.DoctorName) === '-' &&
+    Boolean(getRegularDailyDeptQuota(q.DepartmentId));
+
+  if (isStandingDeptQueue) {
+    if (shiftFilter !== 'all' && shiftFilter !== 'in') return false;
+    return isRegularDeptWalkInActiveOnDate(q.DepartmentId, q.Date, events, holidays);
+  }
+
+  return shiftFilter === 'all';
+}
+
 export function shouldHideFromAbsentDoctorList(evt: Partial<AbsenceRecord>): boolean {
   const rule = getRegularDailyDeptQuota(evt.DepartmentId || '');
   if (!rule || !rule.hideFromAbsenceList) return false;
   const normDoc = normalizeDoctorName(evt.DoctorName);
   if (normDoc !== '-') return false;
-  const isWalkIn =
-    evt.Reason === 'จำกัดเคส walk-in' ||
-    evt.Reason === 'ระบบโควตา Walk-in' ||
-    Boolean(evt.WalkInQuota && Number(evt.WalkInQuota) > 0);
-  if (!isWalkIn) return false;
+  if (!isWalkInQuotaEvent(evt)) return false;
   return normalizeTimeType(evt) === 'in';
 }
 

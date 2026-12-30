@@ -23,6 +23,7 @@ import {
   BUILT_IN_SPECIAL_OPD_CLOSURES,
   RECURRING_OPD_CLOSURE_RULES,
   isOpdClosedRecord,
+  canManageOpdClosure,
   getOpdClosureShiftLabel,
   REGULAR_DAILY_DEPT_QUOTAS,
   normalizeDoctorName,
@@ -379,7 +380,7 @@ function getEventsOptimized() {
                   </p>
                 </div>
               </div>
-              {onOpenOpdClosureModal && (
+              {onOpenOpdClosureModal && canManageOpdClosure(authPin) ? (
                 <button
                   type="button"
                   onClick={onOpenOpdClosureModal}
@@ -388,6 +389,10 @@ function getEventsOptimized() {
                   <Plus className="w-3.5 h-3.5" />
                   <span>แจ้ง OPD ปิดให้บริการ</span>
                 </button>
+              ) : (
+                <span className="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-rose-100 text-rose-700 shrink-0">
+                  เฉพาะรหัส 4217 และ 4000
+                </span>
               )}
             </div>
 
@@ -457,28 +462,30 @@ function getEventsOptimized() {
                             <div className="text-[11px] text-slate-500 truncate">{rec.Note}</div>
                           )}
                         </div>
-                        <div className="flex items-center gap-1 shrink-0">
-                          {onEditEvent && (
-                            <button
-                              type="button"
-                              onClick={() => onEditEvent(rec)}
-                              className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
-                              title="แก้ไข"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                          {onDeleteEvent && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteEvent(rec.ID)}
-                              className="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 cursor-pointer"
-                              title="ลบ"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          )}
-                        </div>
+                        {canManageOpdClosure(authPin) && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            {onEditEvent && (
+                              <button
+                                type="button"
+                                onClick={() => onEditEvent(rec)}
+                                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 cursor-pointer"
+                                title="แก้ไข"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            {onDeleteEvent && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteEvent(rec.ID)}
+                                className="p-1.5 rounded-lg border border-rose-200 hover:bg-rose-50 text-rose-600 cursor-pointer"
+                                title="ลบ"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
